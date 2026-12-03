@@ -526,3 +526,65 @@ func TestService_switchOnWithNothingUnconfiguredDoesNotWarn(t *testing.T) {
 		CheckDestroy: checkGone(s, "services", &oid),
 	})
 }
+
+// TestService_keepFilterTargetOwnsOneValue checks that a target given by
+// filter only owns one assignment on an update: the plan holds the filter,
+// the prior state the oid it resolved to, and an operator's assignment to
+// that same oid stays unowned.
+func TestService_keepFilterTargetOwnsOneValue(t *testing.T) {
+	s := newTestStub(t)
+	s.Put("roles", map[string]any{"oid": keepRole1OID, "name": "target"})
+	oid := stubServiceOID
+	var mark int
+	block := `
+  assignment {
+    target {
+      type   = "RoleType"
+      filter = "name = \"target\""
+    }
+  }
+`
+	// operatorRole is the operator's plain assignment of the role the
+	// filter selects.
+	operatorRole := func() int {
+		n := 0
+		for _, a := range serviceAssignments(s) {
+			ref, _ := a["targetRef"].(map[string]any)
+			if targetOID(a) == keepRole1OID && ref["filter"] == nil {
+				n++
+			}
+		}
+		return n
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: stubProviderFactories(t, s),
+		Steps: []resource.TestStep{
+			{Config: keepServiceConfig(unmanagedKeep, "a", false, block)},
+			{
+				PreConfig: func() {
+					editService(s, func(body map[string]any) {
+						body["assignment"] = append(asList(body["assignment"]), map[string]any{
+							"targetRef": map[string]any{"oid": keepRole1OID, "type": "RoleType"},
+						})
+					})
+					mark = len(requests(s, "PATCH"))
+				},
+				Config: keepServiceConfig(unmanagedKeep, "b", false, block),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(keepServiceAddr, plancheck.ResourceActionUpdate)},
+				},
+				Check: checkStub(func() error {
+					if err := noAssignmentDelta(t, s, mark); err != nil {
+						return err
+					}
+					if n := operatorRole(); n != 1 {
+						return fmt.Errorf("the operator's assignment of the filtered role: %d stored, want 1", n)
+					}
+					return nil
+				}),
+			},
+			refreshIsClean(),
+		},
+		CheckDestroy: checkGone(s, "services", &oid),
+	})
+}

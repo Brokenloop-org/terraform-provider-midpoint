@@ -393,6 +393,28 @@ func TestOwnedUnion(t *testing.T) {
 			want: `[{` + ownedRoleR + `,"description":"a"}]`,
 		},
 		{
+			// The plan states a target by filter only; the prior state holds
+			// the oid it resolved to. One value, not two.
+			name: "filter_only_value_covers_its_resolved_value",
+			a:    `[{"targetRef":{"filter":{"text":"name = \"x\""},"type":"RoleType"}}]`,
+			b:    `[{"targetRef":{"oid":"o1","filter":{"text":"name = \"x\""},"type":"RoleType","relation":"org:default"}}]`,
+			want: `[{"targetRef":{"filter":{"text":"name = \"x\""},"type":"RoleType"}}]`,
+		},
+		{
+			name: "resolved_value_covers_its_filter_only_value",
+			a:    `[{"targetRef":{"oid":"o1","filter":{"text":"name = \"x\""},"type":"RoleType","relation":"org:default"}}]`,
+			b:    `[{"targetRef":{"filter":{"text":"name = \"x\""},"type":"RoleType"}}]`,
+			want: `[{"targetRef":{"oid":"o1","filter":{"text":"name = \"x\""},"type":"RoleType","relation":"org:default"}}]`,
+		},
+		{
+			name: "a_covering_value_is_claimed_once",
+			a:    `[{"targetRef":{"filter":{"text":"name = \"x\""},"type":"RoleType"}}]`,
+			b: `[{"targetRef":{"oid":"o1","filter":{"text":"name = \"x\""},"type":"RoleType","relation":"org:default"}},` +
+				`{"targetRef":{"oid":"o1","filter":{"text":"name = \"x\""},"type":"RoleType","relation":"org:default"}}]`,
+			want: `[{"targetRef":{"filter":{"text":"name = \"x\""},"type":"RoleType"}},` +
+				`{"targetRef":{"oid":"o1","filter":{"text":"name = \"x\""},"type":"RoleType","relation":"org:default"}}]`,
+		},
+		{
 			name: "a_empty",
 			a:    `[]`,
 			b:    `[{` + ownedRoleR + `}]`,
@@ -419,6 +441,24 @@ func TestOwnedUnion(t *testing.T) {
 				t.Error("OwnedUnion modified its input")
 			}
 		})
+	}
+}
+
+// TestOwnedUnion_filterOnlyTargetKeepsOneLiveValue checks the update case:
+// the plan's value states its target by filter only, the prior state's the
+// oid it resolved to. Their union claims one live value, so an operator's
+// assignment to the same oid stays unowned.
+func TestOwnedUnion_filterOnlyTargetKeepsOneLiveValue(t *testing.T) {
+	plan := assignments(t, `[{"targetRef":{"filter":{"text":"name = \"x\""},"type":"RoleType"}}]`)
+	prior := assignments(t, `[{"targetRef":{"oid":"o1","filter":{"text":"name = \"x\""},"type":"RoleType","relation":"org:default"}}]`)
+	live := map[string]any{"assignment": assignments(t, `[`+
+		`{"targetRef":{"oid":"o1","filter":{"text":"name = \"x\""},"type":"RoleType","relation":"org:default"},"@id":1},`+
+		`{"targetRef":{"oid":"o1","type":"RoleType","relation":"org:default"},"@id":2}]`)}
+
+	got := keptIDs(t, KeepOwned("assignment", OwnedUnion(plan, prior), live, nil))
+
+	if want := []string{"1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("kept %v, want %v", got, want)
 	}
 }
 
