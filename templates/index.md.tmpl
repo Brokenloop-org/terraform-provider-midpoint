@@ -26,8 +26,9 @@ Safety rules that apply to every resource:
 
 - Creating an object whose `oid` already exists fails unless `adopt_existing = true`.
   An adopted object takes the whole configuration: items it does not
-  configure are removed on the first apply, and the plan warning lists the
-  changes.
+  configure are removed on the first apply, except assignments Terraform does
+  not own with `unmanaged_assignments = "keep"` on the role-like resources,
+  and the plan warning lists the changes.
 - Deleting a role, service, org or archetype that still has members, or a
   resource that still has shadows, fails unless `force_destroy = true`.
 - Deleting an object adopted with `adopt_existing = true` fails unless
