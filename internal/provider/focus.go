@@ -132,17 +132,28 @@ func keepsUnmanaged(m focusModel) bool {
 // Owned is empty, not nil, when nothing is owned. On an error it returns no
 // ownership.
 func focusOwnership(ctx context.Context, kind focusKind, models ...focusModel) (*assignmentOwnership, diag.Diagnostics) {
+	return splitFocusOwnership(ctx, kind, models, models)
+}
+
+// splitFocusOwnership is focusOwnership with Owned from the models owned and
+// Always from the models always. An update whose prior state keeps takes
+// Always from the prior state only: the refresh behind its plan did not own
+// the archetype assignments that first setting archetype would, so the
+// apply must not delete them either (the next refresh shows them as drift).
+func splitFocusOwnership(ctx context.Context, kind focusKind, owned, always []focusModel) (*assignmentOwnership, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	restType := kind.Spec.RestType
-	owned := []any{}
-	var archetype, holderType bool
-	for _, m := range models {
+	values := []any{}
+	for _, m := range owned {
 		body, d := focusToBody(ctx, m, kind, false)
 		diags.Append(d...)
 		if d.HasError() {
 			continue
 		}
-		owned = delta.OwnedUnion(owned, asList(normalize.Canonical(restType, pruneEmpty(body))["assignment"]))
+		values = delta.OwnedUnion(values, asList(normalize.Canonical(restType, pruneEmpty(body))["assignment"]))
+	}
+	var archetype, holderType bool
+	for _, m := range always {
 		_, set := knownValue(m.Archetype)
 		archetype = archetype || set
 		holderType = holderType || (kind.Archetype && !m.HolderType.IsNull() && !m.HolderType.IsUnknown())
@@ -151,7 +162,7 @@ func focusOwnership(ctx context.Context, kind focusKind, models ...focusModel) (
 		return nil, diags
 	}
 	return &assignmentOwnership{
-		Owned: owned,
+		Owned: values,
 		Always: func(v map[string]any) bool {
 			if archetype {
 				if ref, ok := v["targetRef"].(map[string]any); ok {

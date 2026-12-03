@@ -62,14 +62,18 @@ func newFocusResource[S any, P interface {
 			return &out, diags
 		},
 		ownership: func(ctx context.Context, op ownershipOp, plan, prior *S) (*assignmentOwnership, diag.Diagnostics) {
-			var models []focusModel
-			for _, s := range ownershipModels[S, P](op, plan, prior) {
-				models = append(models, P(s).model())
-			}
-			if len(models) == 0 {
+			ownedFrom, alwaysFrom := ownershipModels[S, P](op, plan, prior)
+			if len(ownedFrom) == 0 {
 				return nil, nil
 			}
-			return focusOwnership(ctx, kind, models...)
+			models := func(ss []*S) []focusModel {
+				out := make([]focusModel, 0, len(ss))
+				for _, s := range ss {
+					out = append(out, P(s).model())
+				}
+				return out
+			}
+			return splitFocusOwnership(ctx, kind, models(ownedFrom), models(alwaysFrom))
 		},
 		planUpdate: func(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 			warnSwitchToKeep[S, P](ctx, kind, req, resp)
@@ -95,30 +99,36 @@ func newFocusResource[S any, P interface {
 }
 
 // ownershipModels are the models whose assignments Terraform owns for op
-// (see typedResource.ownership), none for the strict two-way compare:
+// (see typedResource.ownership), owned, and those that turn on the
+// archetype and holder_type ownership (assignmentOwnership.Always), always;
+// none for the strict two-way compare:
 //
 //   - opRead: the prior state, when it keeps unmanaged assignments;
 //   - opCreate and opPlan: the plan, when it keeps them;
-//   - opUpdate: the plan and the prior state when either keeps them, so that
-//     a removed block is deleted and switching off deletes nothing its plan
-//     did not show; the plan alone when it switches to keep, so that what the
-//     strict mode had put in state is not owned.
+//   - opUpdate: the plan alone when it switches to keep, so that what the
+//     strict mode had put in state is not owned; else, when the prior state
+//     keeps them, the plan and the prior state, so that a removed block is
+//     deleted and switching off deletes nothing its plan did not show, with
+//     always from the prior state only: the refresh behind the plan did not
+//     own the archetype assignments that first setting archetype or
+//     holder_type would, so the apply leaves them (the next plan shows them
+//     as drift).
 func ownershipModels[S any, P interface {
 	*S
 	focusState
-}](op ownershipOp, plan, prior *S) []*S {
+}](op ownershipOp, plan, prior *S) (owned, always []*S) {
 	keeps := func(s *S) bool { return s != nil && keepsUnmanaged(P(s).model()) }
 	switch {
 	case op == opRead && keeps(prior):
-		return []*S{prior}
+		return []*S{prior}, []*S{prior}
 	case (op == opCreate || op == opPlan) && keeps(plan):
-		return []*S{plan}
+		return []*S{plan}, []*S{plan}
 	case op == opUpdate && keeps(plan) && !keeps(prior):
-		return []*S{plan}
-	case op == opUpdate && (keeps(plan) || keeps(prior)):
-		return []*S{plan, prior}
+		return []*S{plan}, []*S{plan}
+	case op == opUpdate && keeps(prior):
+		return []*S{plan, prior}, []*S{prior}
 	}
-	return nil
+	return nil, nil
 }
 
 // switchToKeepSummary and switchToKeepDetail are the warning on a plan that

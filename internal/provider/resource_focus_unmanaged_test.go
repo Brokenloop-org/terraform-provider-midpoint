@@ -588,3 +588,79 @@ func TestService_keepFilterTargetOwnsOneValue(t *testing.T) {
 		CheckDestroy: checkGone(s, "services", &oid),
 	})
 }
+
+// TestService_keepFirstArchetypeLeavesOthers checks that the apply which
+// first sets archetype in keep mode deletes no archetype assignment its plan
+// did not show: the prior refresh did not own the operator's archetype. The
+// next refresh owns every archetype assignment, so the next plan shows it as
+// drift and removes it.
+func TestService_keepFirstArchetypeLeavesOthers(t *testing.T) {
+	s := newTestStub(t)
+	oid := stubServiceOID
+	var mark int
+	cfg := func(archetype bool) string {
+		a := ""
+		if archetype {
+			a = fmt.Sprintf("  archetype = %q\n", engArchetypeOID)
+		}
+		return fmt.Sprintf(`
+resource "midpoint_service" "app" {
+  oid                   = %q
+  name                  = "dev-k8s"
+  unmanaged_assignments = "keep"
+%s}
+`, stubServiceOID, a)
+	}
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: stubProviderFactories(t, s),
+		Steps: []resource.TestStep{
+			{Config: cfg(false)},
+			{
+				PreConfig: func() {
+					editService(s, func(body map[string]any) {
+						body["assignment"] = append(asList(body["assignment"]), map[string]any{
+							"targetRef": map[string]any{"oid": keepOtherArchetypeOID, "type": "ArchetypeType"},
+						})
+					})
+					mark = len(requests(s, "PATCH"))
+				},
+				Config: cfg(true),
+				Check: checkStub(func() error {
+					for _, deltas := range patchesSince(t, s, mark) {
+						for _, d := range deltas {
+							if d["modificationType"] != "add" && strings.HasPrefix(fmt.Sprint(d["path"]), "assignment") {
+								return fmt.Errorf("the apply that sets archetype sent %s %s", d["modificationType"], d["path"])
+							}
+						}
+					}
+					if findAssignment(s, engArchetypeOID, false) == nil {
+						return fmt.Errorf("the configured archetype is not stored: %v", serviceAssignments(s))
+					}
+					if findAssignment(s, keepOtherArchetypeOID, false) == nil {
+						return fmt.Errorf("the operator's archetype was removed by a plan that did not show it")
+					}
+					return nil
+				}),
+				// The next refresh owns every archetype assignment.
+				ExpectNonEmptyPlan: true,
+			},
+			{
+				Config: cfg(true),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(keepServiceAddr, plancheck.ResourceActionUpdate)},
+				},
+				Check: checkStub(func() error {
+					if findAssignment(s, keepOtherArchetypeOID, false) != nil {
+						return fmt.Errorf("the plan that showed the operator's archetype as drift did not remove it")
+					}
+					if findAssignment(s, engArchetypeOID, false) == nil {
+						return fmt.Errorf("the configured archetype is gone: %v", serviceAssignments(s))
+					}
+					return nil
+				}),
+			},
+			refreshIsClean(),
+		},
+		CheckDestroy: checkGone(s, "services", &oid),
+	})
+}
