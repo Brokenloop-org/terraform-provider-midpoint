@@ -85,6 +85,95 @@ type engine struct {
 	// before canonicalization: what Canonical strips (a cache stamp, say)
 	// is still there.
 	raw map[string]any
+	// ownership, when set, is the keep mode of unmanaged_assignments: only
+	// the assignments it claims take part in comparisons and writes. nil is
+	// the strict two-way compare.
+	ownership *assignmentOwnership
+}
+
+// assignmentOwnership says which assignments of an object Terraform owns.
+type assignmentOwnership struct {
+	// Owned holds the canonical assignment values Terraform owns.
+	Owned []any
+	// Always, when not nil, reports live assignments that are owned whatever
+	// Owned says, e.g. the one that stands for the archetype.
+	Always func(v map[string]any) bool
+}
+
+// scope returns actual, a canonical body, as the engine compares and writes
+// it: with ownership, a copy reduced to the assignments Terraform owns (the
+// others are never compared, written or reported), else actual itself.
+func (e *engine) scope(actual map[string]any) map[string]any {
+	if e.ownership == nil {
+		return actual
+	}
+	return delta.KeepOwned(assignmentItem, e.ownership.Owned, actual, e.ownership.Always)
+}
+
+// assignmentItem is the item the ownership covers.
+const assignmentItem = "assignment"
+
+// keepModeDeltas makes the deltas of a keep-mode update safe to send. They
+// were computed against scoped, the actual body reduced to the owned
+// assignments, but midPoint applies a whole-item change of assignment to every
+// value of it, owned or not. A replace of the whole item (which Compute emits
+// to remove the item, or to change a lone value that has no id) becomes a
+// delete of each owned value by "@id" plus, when the replace has values, an
+// add of them. Any other delta on the item must keep to the owned values: a
+// delete is refused unless every value is the "@id" of an owned one. Paths
+// into a value (assignment[n]/...) and other items pass through. The error
+// holds no values: they can be secrets.
+func keepModeDeltas(deltas []client.ItemDelta, scoped map[string]any) ([]client.ItemDelta, error) {
+	var ids []any
+	owned := map[string]bool{}
+	allHaveIDs := true
+	for _, v := range asList(scoped[assignmentItem]) {
+		m, _ := v.(map[string]any)
+		if id := m["@id"]; id != nil {
+			ids = append(ids, id)
+			owned[fmt.Sprint(id)] = true
+		} else {
+			allHaveIDs = false
+		}
+	}
+
+	out := make([]client.ItemDelta, 0, len(deltas)+1)
+	for _, d := range deltas {
+		if d.Path != assignmentItem {
+			out = append(out, d)
+			continue
+		}
+		switch d.ModificationType {
+		case "replace":
+			if !allHaveIDs {
+				return nil, errors.New("unmanaged_assignments = \"keep\" cannot replace the assignments as a whole: an owned assignment has no container id to delete it by")
+			}
+			if len(ids) > 0 {
+				byID := make([]any, len(ids))
+				for i, id := range ids {
+					byID[i] = map[string]any{"@id": id}
+				}
+				out = append(out, client.ItemDelta{ModificationType: "delete", Path: assignmentItem, Value: byID})
+			}
+			if values := asList(d.Value); len(values) > 0 {
+				out = append(out, client.ItemDelta{ModificationType: "add", Path: assignmentItem, Value: values})
+			}
+		case "delete":
+			values := asList(d.Value)
+			if len(values) == 0 {
+				return nil, errors.New("unmanaged_assignments = \"keep\" cannot delete assignments without naming them by container id")
+			}
+			for _, v := range values {
+				if m, ok := v.(map[string]any); !ok || len(m) != 1 || !owned[fmt.Sprint(m["@id"])] {
+					return nil, errors.New("unmanaged_assignments = \"keep\" cannot delete an assignment other than an owned one, named by container id")
+				}
+			}
+			out = append(out, d)
+		default:
+			out = append(out, d)
+		}
+	}
+	return out, nil
 }
 
 // newEngine returns the engine for spec using the configured provider.
@@ -285,6 +374,11 @@ func (e *engine) reconcile(_ context.Context, desired, actual map[string]any) (e
 // delta adds a filter-only reference. Nothing is sent when they are equal;
 // when they differ but no item delta expresses the difference, nothing is
 // sent either and the update fails, naming the differing items.
+//
+// With ownership set (see scope) the comparison sees only the owned
+// assignments, and keepModeDeltas rewrites the deltas before anything else
+// (PrepareDeltas included) touches them; a delta it refuses fails the update
+// with nothing sent.
 func (e *engine) update(ctx context.Context, oid string, desired map[string]any, options []string) diag.Diagnostics {
 	actual, found, diags := e.read(ctx, oid)
 	if diags.HasError() {
@@ -294,7 +388,12 @@ func (e *engine) update(ctx context.Context, oid string, desired map[string]any,
 		diags.AddError("Object not found", fmt.Sprintf("cannot update %s: the object no longer exists in midPoint", e.ref(oid)))
 		return diags
 	}
+	actual = e.scope(actual)
 	equal, deltas, err := e.reconcile(ctx, desired, actual)
+	if err == nil && !equal && e.ownership != nil {
+		// A refused delta is reported with the other errors of computing them.
+		deltas, err = keepModeDeltas(deltas, actual)
+	}
 	if err != nil {
 		diags.AddError("Cannot compute the changes", fmt.Sprintf("updating %s: %s", e.ref(oid), err))
 		return diags
@@ -441,11 +540,15 @@ func objectName(o client.Object) string {
 //     and the next plan shows the difference;
 //   - otherwise (refresh, import): setFromActual receives the canonical
 //     actual body so the resource can surface the drift.
+//
+// With ownership set (see scope) the compare, observe and setFromActual see
+// only the owned assignments; e.raw stays the whole body.
 func (e *engine) readInto(ctx context.Context, oid string, desired map[string]any, afterWrite bool, setFromActual func(actual map[string]any)) (found bool, diags diag.Diagnostics) {
 	actual, found, diags := e.read(ctx, oid)
 	if diags.HasError() || !found {
 		return found, diags
 	}
+	actual = e.scope(actual)
 	if e.observe != nil {
 		e.observe(actual)
 	}
@@ -592,20 +695,41 @@ func pruneValue(v any) (any, bool) {
 // adoptionMaxChanges caps the changes the adoption warning lists.
 const adoptionMaxChanges = 20
 
+// adoptionKeepFallback ends the adoption warning whose changes cannot be
+// listed in keep mode.
+const adoptionKeepFallback = `items the configuration leaves out are removed, except unconfigured assignments, which stay ` +
+	`(unmanaged_assignments = "keep"; while archetype or holder_type is set, other archetype or holderType ` +
+	`assignments are removed).`
+
 // adoptionWarning is the detail of the plan-time warning for adopting the
 // existing object oid, read as actual, with the configured body desired
 // (nil when it is not known at plan time). It lists the item deltas the
 // adoption's update will send, one "<modificationType> <path>" line each,
 // without values: they can hold secrets. A replace without a value removes
 // the item and says so. When the changes cannot be computed it falls back to
-// a generic sentence.
-func (e *engine) adoptionWarning(ctx context.Context, address, oid string, desired, actual map[string]any) string {
+// a generic sentence. With ownership set (see scope) the changes are those
+// against the owned assignments only, as keepModeDeltas rewrites them. keeps
+// says the plan keeps unconfigured assignments (unmanaged_assignments =
+// "keep") when no ownership is set: the generic sentence then says so.
+func (e *engine) adoptionWarning(ctx context.Context, address, oid string, desired, actual map[string]any, keeps bool) string {
 	lead := fmt.Sprintf("%s %s exists and will be adopted", address, e.ref(oid))
 	if desired == nil {
-		return lead + "; the configured content is applied as an update. Some configured values are known " +
-			"only during apply, so the changes cannot be listed; items the configuration leaves out are removed."
+		lead += "; the configured content is applied as an update. Some configured values are known " +
+			"only during apply, so the changes cannot be listed; "
+		if e.ownership != nil || keeps {
+			return lead + adoptionKeepFallback
+		}
+		return lead + "items the configuration leaves out are removed."
+	}
+	if e.ownership != nil {
+		// actual is the body as midPoint returned it; scope takes a canonical one.
+		actual = e.scope(normalize.Canonical(e.spec.RestType, actual))
 	}
 	equal, deltas, err := e.reconcile(ctx, desired, actual)
+	if err == nil && !equal && e.ownership != nil {
+		// What the update will really send (see update).
+		deltas, err = keepModeDeltas(deltas, actual)
+	}
 	if err != nil {
 		return lead + "; the configured content is applied as an update"
 	}

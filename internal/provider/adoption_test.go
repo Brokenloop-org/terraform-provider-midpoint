@@ -152,7 +152,7 @@ func TestAdoptionWarning_capsAndFallsBack(t *testing.T) {
 	for i := range adoptionMaxChanges + 3 {
 		desired[fmt.Sprintf("item%02d", i)] = "v"
 	}
-	got := e.adoptionWarning(context.Background(), "midpoint_object", "o", desired, actual)
+	got := e.adoptionWarning(context.Background(), "midpoint_object", "o", desired, actual, false)
 	lines := strings.Split(got, "\n")
 	if len(lines) != adoptionMaxChanges+2 || lines[len(lines)-1] != "and 3 more" {
 		t.Fatalf("warning has %d lines, last %q; want %d change lines then \"and 3 more\":\n%s",
@@ -162,7 +162,7 @@ func TestAdoptionWarning_capsAndFallsBack(t *testing.T) {
 		t.Fatalf("warning must not hold values:\n%s", got)
 	}
 
-	unknown := e.adoptionWarning(context.Background(), "midpoint_object", "o", nil, actual)
+	unknown := e.adoptionWarning(context.Background(), "midpoint_object", "o", nil, actual, false)
 	if !strings.Contains(unknown, "cannot be listed") {
 		t.Fatalf("unknown config warning = %q", unknown)
 	}

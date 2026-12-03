@@ -72,8 +72,40 @@ type typedResource[S any] struct {
 	// checks says what the configuration is checked against at plan time;
 	// the zero value checks nothing.
 	checks schemaChecks
+	// ownership returns the assignments Terraform owns for op, from plan
+	// (the bodyModel of the plan; nil for opRead) and prior (the prior
+	// state; nil for opCreate and opPlan). The engine then compares and
+	// writes only those (engine.ownership). A nil hook or a nil result is
+	// the strict two-way compare.
+	ownership func(ctx context.Context, op ownershipOp, plan, prior *S) (*assignmentOwnership, diag.Diagnostics)
+	// planUpdate runs in ModifyPlan on the plan of an update; nil for none.
+	planUpdate func(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse)
 
 	data *providerData
+}
+
+// ownershipOp is the operation an ownership is computed for.
+type ownershipOp int
+
+const (
+	// opRead is a refresh, and the read that follows an import.
+	opRead ownershipOp = iota
+	// opCreate is a create, or an adoption, and its read-back.
+	opCreate
+	// opUpdate is an update and its read-back.
+	opUpdate
+	// opPlan is the adoption warning at plan time.
+	opPlan
+)
+
+// own sets the ownership of eng for op (see typedResource.ownership).
+func (r *typedResource[S]) own(ctx context.Context, eng *engine, op ownershipOp, plan, prior *S) diag.Diagnostics {
+	if r.ownership == nil {
+		return nil
+	}
+	o, diags := r.ownership(ctx, op, plan, prior)
+	eng.ownership = o
+	return diags
 }
 
 // configuredModel is the model a create or update builds the desired body
@@ -209,14 +241,21 @@ func setOID(ctx context.Context, state interface {
 }
 
 // ModifyPlan warns, when creating with adopt_existing, that an existing
-// object will be adopted, listing the changes the adoption will send.
+// object will be adopted, listing the changes the adoption will send. On an
+// update it runs planUpdate.
 func (r *typedResource[S]) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return // destroy
 	}
 	checkConfigItems(ctx, r.data, r.checks, req.Config, resp)
-	if !req.State.Raw.IsNull() || r.data == nil {
-		return // update, or not configured
+	if !req.State.Raw.IsNull() {
+		if r.planUpdate != nil {
+			r.planUpdate(ctx, req, resp)
+		}
+		return
+	}
+	if r.data == nil {
+		return // not configured
 	}
 	var oid types.String
 	var adopt types.Bool
@@ -238,10 +277,29 @@ func (r *typedResource[S]) ModifyPlan(ctx context.Context, req resource.ModifyPl
 				if body, d := r.toBody(ctx, &s, false, false); !d.HasError() {
 					desired = body
 				}
+				// The update compares only the owned assignments.
+				if desired != nil && r.ownership != nil {
+					bm, d := r.configuredModel(ctx, &s, req.Config)
+					if !d.HasError() {
+						d = r.own(ctx, eng, opPlan, bm, nil)
+					}
+					if d.HasError() {
+						desired = nil
+					}
+				}
+			}
+		}
+		// Whether the plan keeps unconfigured assignments, for a warning
+		// whose changes cannot be listed (no ownership was computed).
+		var keeps bool
+		if r.ownership != nil {
+			var mode types.String
+			if d := req.Plan.GetAttribute(ctx, path.Root("unmanaged_assignments"), &mode); !d.HasError() {
+				keeps = !mode.IsNull() && !mode.IsUnknown() && mode.ValueString() == unmanagedKeep
 			}
 		}
 		resp.Diagnostics.AddWarning("Existing object will be adopted",
-			eng.adoptionWarning(ctx, "midpoint_"+r.name, oid.ValueString(), desired, existing.Body))
+			eng.adoptionWarning(ctx, "midpoint_"+r.name, oid.ValueString(), desired, existing.Body, keeps))
 	case !errors.Is(err, client.ErrNotFound):
 		tflog.Debug(ctx, "cannot check for an object to adopt", map[string]any{"type": r.spec.RestType, "oid": oid.ValueString(), "error": err.Error()})
 	}
@@ -270,6 +328,9 @@ func (r *typedResource[S]) Create(ctx context.Context, req resource.CreateReques
 	}
 
 	eng := r.observingEngine(&s)
+	if resp.Diagnostics.Append(r.own(ctx, eng, opCreate, bm, nil)...); resp.Diagnostics.HasError() {
+		return
+	}
 	st.Body = created
 	oid, adopted, diags := eng.create(ctx, st)
 	resp.Diagnostics.Append(diags...)
@@ -306,9 +367,12 @@ func (r *typedResource[S]) recordObserved(ctx context.Context, s *S, state *tfsd
 }
 
 func (r *typedResource[S]) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var s S
+	var s, prior S
 	var oid types.String
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &s)...)
+	if r.ownership != nil {
+		resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	}
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("oid"), &oid)...)
 	st, diags := commonValues(ctx, req.Plan)
 	resp.Diagnostics.Append(diags...)
@@ -327,6 +391,9 @@ func (r *typedResource[S]) Update(ctx context.Context, req resource.UpdateReques
 	}
 
 	eng := r.observingEngine(&s)
+	if resp.Diagnostics.Append(r.own(ctx, eng, opUpdate, bm, &prior)...); resp.Diagnostics.HasError() {
+		return
+	}
 	resp.Diagnostics.Append(eng.update(ctx, oid.ValueString(), desired, st.Options)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -362,6 +429,10 @@ func (r *typedResource[S]) Read(ctx context.Context, req resource.ReadRequest, r
 	resp.Diagnostics.Append(diags...)
 	var markers []string
 	eng := r.observingEngine(&s)
+	// Before readInto: fromBody changes s.
+	if resp.Diagnostics.Append(r.own(ctx, eng, opRead, nil, &s)...); resp.Diagnostics.HasError() {
+		return
+	}
 	found, diags := eng.readInto(ctx, oid.ValueString(), desired, false, func(actual map[string]any) {
 		resp.Diagnostics.Append(r.fromBody(ctx, &s, actual)...)
 		if len(importing) > 0 && r.importRead != nil {

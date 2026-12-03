@@ -1,5 +1,68 @@
 # Upgrading
 
+## To v0.4.0
+
+v0.4.0 breaks nothing. It adds one opt-in attribute, `unmanaged_assignments`,
+to `midpoint_service`, `midpoint_role`, `midpoint_org` and `midpoint_archetype`.
+Without it the provider behaves as in v0.3.0, and a configuration that applied
+cleanly plans no change.
+
+### Keeping assignments made in midPoint
+
+An operator can assign a role to a service in the midPoint GUI, for example to
+place it on an org. By default the provider treats every assignment the
+configuration does not hold as drift, so the next update of the service deletes
+it. Set `unmanaged_assignments = "keep"` to leave such assignments alone. See
+[Drift semantics](../README.md#drift-semantics) for what Terraform then owns.
+
+```hcl
+resource "midpoint_service" "app" {
+  name                  = "app"
+  archetype             = "00000000-0000-0000-0000-000000000329" # Application
+  unmanaged_assignments = "keep"
+}
+```
+
+#### From `ignore_changes = [assignment]`
+
+`lifecycle { ignore_changes = [assignment] }` only half works for this: an
+assignment added between the plan and the apply is still deleted, and refresh
+still writes every live assignment into state. To move to the attribute, set
+`unmanaged_assignments = "keep"` and drop `assignment` from `ignore_changes` in
+the same change:
+
+```hcl
+resource "midpoint_service" "app" {
+  name                  = "app"
+  archetype             = "00000000-0000-0000-0000-000000000329" # Application
+  unmanaged_assignments = "keep"
+
+  # Removed: lifecycle { ignore_changes = [assignment] }
+}
+```
+
+Keep `assignment` in `ignore_changes` and the plan holds the blocks from state,
+so every assignment in state, the operators' included, becomes yours.
+
+The one plan of that change shows the assignments in state that the
+configuration does not hold as removed from state, with the warning
+"Unconfigured assignments stay in midPoint". The apply leaves them in midPoint
+and stops tracking them. The apply owns only the assignments in the
+configuration, so removing an assignment block in that same change leaves its
+assignment in midPoint too. Remove the block in a later change, after this
+apply, to delete it. The same holds for the first apply after you import an
+object with `"keep"` configured.
+
+Two edges to know:
+
+- A configured assignment claims any live assignment with the same target (or
+  construction), `order`, `orgRef` and `tenantRef`, including an identical one
+  an operator made. Terraform edits it in place and deletes it when you remove
+  the block.
+- If an operator edits the target, `order`, `orgRef` or `tenantRef` of an
+  assignment you own, midPoint now holds one that is not yours. It leaves state,
+  the plan adds the configured assignment again, and midPoint ends up with both.
+
 ## To v0.3.0
 
 v0.3.0 breaks configuration in two ways. Read this before you upgrade.

@@ -54,6 +54,9 @@ type focusModel struct {
 	ForceDestroy   types.Bool        `tfsdk:"force_destroy"`
 	Options        types.List        `tfsdk:"options"`
 
+	// UnmanagedAssignments is "keep" or "remove"; null is "remove".
+	UnmanagedAssignments types.String `tfsdk:"unmanaged_assignments"`
+
 	Authorization   types.Dynamic `tfsdk:"-"` // all four kinds
 	Tenant          types.Bool    `tfsdk:"-"` // org
 	HolderType      types.List    `tfsdk:"-"` // archetype
@@ -102,6 +105,76 @@ func archetypeRefValue(oid string) map[string]any {
 }
 
 const holderTypeIdentifier = "holderType"
+
+// The values of unmanaged_assignments; null is the same as unmanagedRemove.
+const (
+	unmanagedRemove = "remove"
+	unmanagedKeep   = "keep"
+)
+
+// keepsUnmanaged reports whether m keeps the assignments made in midPoint
+// that Terraform does not own (unmanaged_assignments = "keep").
+func keepsUnmanaged(m focusModel) bool {
+	return !m.UnmanagedAssignments.IsNull() && !m.UnmanagedAssignments.IsUnknown() &&
+		m.UnmanagedAssignments.ValueString() == unmanagedKeep
+}
+
+// focusOwnership is the assignments Terraform owns for models, the models
+// the object is held to: the union (delta.OwnedUnion) of the canonical
+// assignment values of their bodies, the way a block, archetype, holder_type
+// or extra value is written. Inducements are never owned.
+//
+// Always, on top of key matching, owns a live assignment that targets an
+// archetype whatever its oid while a model has archetype set, and the
+// holderType assignment of an archetype while a model has holder_type set:
+// an operator who changes either in midPoint sees drift.
+//
+// Owned is empty, not nil, when nothing is owned. On an error it returns no
+// ownership.
+func focusOwnership(ctx context.Context, kind focusKind, models ...focusModel) (*assignmentOwnership, diag.Diagnostics) {
+	return splitFocusOwnership(ctx, kind, models, models)
+}
+
+// splitFocusOwnership is focusOwnership with Owned from the models owned and
+// Always from the models always. An update whose prior state keeps takes
+// Always from the prior state only: the refresh behind its plan did not own
+// the archetype assignments that first setting archetype would, so the
+// apply must not delete them either (the next refresh shows them as drift).
+func splitFocusOwnership(ctx context.Context, kind focusKind, owned, always []focusModel) (*assignmentOwnership, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	restType := kind.Spec.RestType
+	values := []any{}
+	for _, m := range owned {
+		body, d := focusToBody(ctx, m, kind, false)
+		diags.Append(d...)
+		if d.HasError() {
+			continue
+		}
+		values = delta.OwnedUnion(values, asList(normalize.Canonical(restType, pruneEmpty(body))["assignment"]))
+	}
+	var archetype, holderType bool
+	for _, m := range always {
+		_, set := knownValue(m.Archetype)
+		archetype = archetype || set
+		holderType = holderType || (kind.Archetype && !m.HolderType.IsNull() && !m.HolderType.IsUnknown())
+	}
+	if diags.HasError() {
+		return nil, diags
+	}
+	return &assignmentOwnership{
+		Owned: values,
+		Always: func(v map[string]any) bool {
+			if archetype {
+				if ref, ok := v["targetRef"].(map[string]any); ok {
+					if typ, ok := ref["type"].(string); ok && isArchetypeType(typ) {
+						return true
+					}
+				}
+			}
+			return holderType && v["identifier"] == holderTypeIdentifier
+		},
+	}, diags
+}
 
 // focusToBody is the midPoint object body for m. With raw (the create runs
 // with the raw option) an archetype also writes archetypeRef and
@@ -249,6 +322,8 @@ func focusFromBody(ctx context.Context, actual map[string]any, prior focusModel,
 		Extension: types.DynamicNull(), Extra: types.DynamicNull(),
 		Authorization: types.DynamicNull(), Tenant: types.BoolNull(), HolderType: types.ListNull(types.StringType),
 		ArchetypePolicy: types.DynamicNull(),
+		// Configuration, not read from midPoint: it stays as it was.
+		UnmanagedAssignments: prior.UnmanagedAssignments,
 	}
 	for item, dst := range focusStrings(&m) {
 		*dst = types.StringNull()

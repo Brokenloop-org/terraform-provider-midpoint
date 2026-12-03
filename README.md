@@ -8,7 +8,8 @@ and any other type) in HCL through the midPoint REST API.
   between objects instead of hard-coded OIDs.
 - Strict drift detection: everything midPoint returns that is not known to be
   server-managed is compared, so a change made in the midPoint GUI shows in the
-  plan. No `ignore_changes` lists are needed.
+  plan, except assignments Terraform does not own with
+  `unmanaged_assignments = "keep"`. No `ignore_changes` lists are needed.
 - Narrow writes: an update is one `PATCH` with one item delta per changed item;
   the object is never resent whole.
 - Safe by default: no silent overwrite on create, no delete of an object that
@@ -124,7 +125,7 @@ Both data sources fail when nothing matches or more than one object matches.
 | Rule | Behaviour |
 |---|---|
 | No silent overwrite | Creating an object whose `oid` already exists fails and writes nothing; the error says to import it. |
-| `adopt_existing = true` | The existing object is adopted into state instead, and the configuration is applied to it as an update. The configuration must describe the whole object: items midPoint holds that are not configured (other than server-managed ones) are removed on the first apply. The plan warning lists the changes the update will send. Meant for midPoint's built-in objects (`00000000-0000-0000-0000-*`). Default `false`. See [Adopting a built-in](#adopting-a-built-in). |
+| `adopt_existing = true` | The existing object is adopted into state instead, and the configuration is applied to it as an update. The configuration must describe the whole object: items midPoint holds that are not configured (other than server-managed ones) are removed on the first apply, except assignments Terraform does not own, with `unmanaged_assignments = "keep"` on the role-like resources (see [Drift semantics](#drift-semantics)). The plan warning lists the changes the update will send. Meant for midPoint's built-in objects (`00000000-0000-0000-0000-*`). Default `false`. See [Adopting a built-in](#adopting-a-built-in). |
 | Adopted objects are not destroyed | While a resource has `adopt_existing = true` in state, destroying it (or replacing it) fails and sends nothing: "<type>/<oid> was adopted from midPoint; refusing to delete it". To stop managing it, remove it from state with a `removed { lifecycle { destroy = false } }` block; set `force_destroy = true` to delete it anyway. |
 | `force_destroy = true` | Required to delete a service, role, org or archetype that still has members (objects assigned to it or holding it in `roleMembershipRef`), or a resource that still has shadows. Without it the delete fails and names the first few. `midpoint_object` applies the same check for `roles`, `services`, `orgs`, `archetypes` and `resources`. Marks, tasks and object templates are deleted without a check. It also lifts the refusal to delete an adopted object. Default `false`. |
 | `overwrite` never sent | Only when listed in a resource's `options`. |
@@ -202,7 +203,9 @@ list sends no options.
 - **Strict two-way compare.** The configured object and the server object are
   brought to a canonical form and compared item by item in both directions.
   An item midPoint holds that the configuration does not is drift, and the
-  plan removes it. There are no user-facing ignore lists.
+  plan removes it, except assignments with `unmanaged_assignments = "keep"`
+  (see **Assignments made in midPoint** below). There are no user-facing
+  ignore lists.
 - **Server-managed items** are dropped before the compare and never enter
   state. The table lives in `internal/normalize/rules.go`, one documented row
   per item:
@@ -258,6 +261,48 @@ list sends no options.
   construction `resource`, `kind` or `intent`, or `order`) is a different
   value: it is applied as a delete of the old value and an add of the new
   one, so the container id changes.
+- **Assignments made in midPoint.** By default an assignment the configuration
+  does not hold is drift, as above. `unmanaged_assignments = "keep"`, on
+  `midpoint_service`, `midpoint_role`, `midpoint_org` and `midpoint_archetype`,
+  leaves such an assignment alone: refresh keeps it out of state, no plan shows
+  it, and no update or apply changes or deletes it, even one an operator added
+  between the plan and the apply. Use it when operators place an object in the
+  midPoint GUI, for example by assigning a role with an `orgRef`. It covers
+  `assignment` only, not `inducement`.
+  - Terraform owns the assignments in the configuration and in the prior state,
+    so a configured assignment is added when it is missing and changed in place
+    when it differs, and one whose block you remove is deleted. An assignment
+    is matched by the content key above plus its `orgRef` and `tenantRef`, so
+    "role R" in the configuration does not claim an operator's "role R in org
+    SOC-A".
+  - While `archetype` is set, every archetype assignment is Terraform's
+    (and, while `holder_type` is set on `midpoint_archetype`, the holderType
+    assignment): another archetype assigned in midPoint is drift, and the apply
+    restores the configured one. The first apply that sets `archetype` (or
+    `holder_type`) leaves other archetype assignments in place, since its plan
+    did not show them; the next plan shows them as drift and removes them.
+  - The apply that sets `"keep"`, the first apply after an import with `"keep"`
+    configured, and an adoption (`adopt_existing = true`) with it, own only the
+    configured assignments. On a switch or an import the plan shows the
+    unconfigured assignments in state as removed, with a warning (skipped when
+    the configuration has values unknown at plan time); they stay in midPoint
+    and are no longer tracked. An adoption keeps them too, and its plan warning
+    does not list them. A block removed in that same apply is not owned yet, so
+    its assignment stays in midPoint too. See
+    [`docs/upgrading.md`](docs/upgrading.md#keeping-assignments-made-in-midpoint)
+    to move off `ignore_changes = [assignment]`.
+  - The apply that changes `"keep"` to `"remove"`, or unsets it, still deletes
+    only what its plan showed. The next refresh compares strictly, so the next
+    plan shows the assignments made in midPoint as drift and removes them.
+  - Known edges. A configured assignment claims any live assignment with the
+    same key, including an identical one an operator made: Terraform then edits
+    it in place and deletes it with its block. An operator who edits the target,
+    `order`, `orgRef` or `tenantRef` of an owned assignment in midPoint makes it
+    unowned: it leaves state, the plan adds the configured one again, and
+    midPoint ends up with both. An assignment with neither a target nor a
+    construction (a `policyRule` assignment in `extra.assignment`, say) is
+    matched by its whole content, so an edit to any of its items in midPoint
+    makes it unowned, and the plan adds it again as a duplicate.
 
 ### Invalid items
 

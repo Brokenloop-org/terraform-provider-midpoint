@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework-jsontypes/jsontypes"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
@@ -790,5 +795,274 @@ func TestResolveTargetOIDs(t *testing.T) {
 	resolveTargetOIDs("roles", &m, normalize.Canonical("roles", map[string]any{"name": "business"}))
 	if !m.Inducements[1].Target.OID.IsNull() {
 		t.Errorf("unpaired: %+v", m.Inducements[1].Target)
+	}
+}
+
+func TestKeepsUnmanaged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		v    types.String
+		want bool
+	}{
+		"null":    {types.StringNull(), false},
+		"unknown": {types.StringUnknown(), false},
+		"remove":  {str(unmanagedRemove), false},
+		"keep":    {str(unmanagedKeep), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := baseModel()
+			m.UnmanagedAssignments = tc.v
+			if got := keepsUnmanaged(m); got != tc.want {
+				t.Errorf("keepsUnmanaged = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFocusOwnership(t *testing.T) {
+	ctx := context.Background()
+	archetypeAssignment := map[string]any{"targetRef": map[string]any{"oid": fArchetypeOID, "type": "ArchetypeType", "relation": defaultRelation}}
+	roleAssignment := func(oid string) map[string]any {
+		return map[string]any{"targetRef": map[string]any{"oid": oid, "type": "RoleType", "relation": defaultRelation}}
+	}
+	holderAssignment := map[string]any{
+		"identifier":         holderTypeIdentifier,
+		"assignmentRelation": []any{map[string]any{"holderType": []any{"#RoleType"}}},
+	}
+	// What midPoint returns: the canonical live values Always is asked about.
+	liveArchetype := func(oid string) map[string]any {
+		return map[string]any{"targetRef": map[string]any{"oid": oid, "type": "c:ArchetypeType", "relation": defaultRelation}}
+	}
+	liveRole := roleAssignment(fRoleOID)
+	liveRole["targetRef"].(map[string]any)["type"] = "c:RoleType"
+	liveHolder := map[string]any{
+		"identifier":         holderTypeIdentifier,
+		"assignmentRelation": []any{map[string]any{"holderType": []any{"c:UserType"}}},
+	}
+
+	withArchetype := func(m focusModel) focusModel {
+		m.Name, m.Archetype = str("x"), str(fArchetypeOID)
+		return m
+	}
+	withBlock := func(m focusModel, oid string) focusModel {
+		m.Name = str("x")
+		m.Assignments = append(slices.Clone(m.Assignments), block(target(oid, "RoleType")))
+		return m
+	}
+	withHolder := func(m focusModel) focusModel {
+		m.Name, m.HolderType = str("x"), types.ListValueMust(types.StringType, []attr.Value{str("RoleType")})
+		return m
+	}
+
+	for _, tc := range []struct {
+		name   string
+		kind   focusKind
+		models []focusModel
+		owned  []any
+		// archetype and holder: what Always says about a live archetype
+		// assignment (any oid) and a live holderType assignment. It never
+		// owns a plain role assignment.
+		archetype, holder bool
+	}{
+		{
+			name:      "archetype_and_block",
+			kind:      serviceKind,
+			models:    []focusModel{withBlock(withArchetype(baseModel()), fRoleOID)},
+			owned:     []any{archetypeAssignment, roleAssignment(fRoleOID)},
+			archetype: true,
+		},
+		{
+			name:   "same_block_in_two_models_counts_once",
+			kind:   roleKind,
+			models: []focusModel{withBlock(baseModel(), fRoleOID), withBlock(baseModel(), fRoleOID)},
+			owned:  []any{roleAssignment(fRoleOID)},
+		},
+		{
+			name: "blocks_of_either_model",
+			kind: roleKind,
+			models: []focusModel{
+				withBlock(baseModel(), fRoleOID),
+				withBlock(withBlock(baseModel(), fRoleOID), fServiceOID),
+			},
+			owned: []any{roleAssignment(fRoleOID), roleAssignment(fServiceOID)},
+		},
+		{
+			name:   "archetype_in_one_model_is_always_owned",
+			kind:   serviceKind,
+			models: []focusModel{baseModel(), withArchetype(baseModel())},
+			owned:  []any{archetypeAssignment}, archetype: true,
+		},
+		{
+			name:   "no_archetype_in_any_model",
+			kind:   serviceKind,
+			models: []focusModel{withBlock(baseModel(), fRoleOID), withBlock(baseModel(), fRoleOID)},
+			owned:  []any{roleAssignment(fRoleOID)},
+		},
+		{
+			name:   "unknown_archetype_is_not_set",
+			kind:   serviceKind,
+			models: []focusModel{func() focusModel { m := baseModel(); m.Archetype = types.StringUnknown(); return m }()},
+			owned:  []any{},
+		},
+		{
+			name:   "holder_type_on_archetype",
+			kind:   archetypeKind,
+			models: []focusModel{withHolder(baseModel())},
+			owned:  []any{holderAssignment},
+			holder: true,
+		},
+		{
+			name:   "holder_type_in_one_model",
+			kind:   archetypeKind,
+			models: []focusModel{baseModel(), withHolder(baseModel())},
+			owned:  []any{holderAssignment},
+			holder: true,
+		},
+		{
+			name:   "holder_type_only_on_archetype_kind",
+			kind:   serviceKind,
+			models: []focusModel{withHolder(baseModel())},
+			owned:  []any{},
+		},
+		{
+			name:   "no_holder_type_on_archetype",
+			kind:   archetypeKind,
+			models: []focusModel{withBlock(baseModel(), fRoleOID)},
+			owned:  []any{roleAssignment(fRoleOID)},
+		},
+		{
+			name:   "no_models",
+			kind:   serviceKind,
+			models: nil,
+			owned:  []any{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, diags := focusOwnership(ctx, tc.kind, tc.models...)
+			noErrors(t, diags)
+			if got == nil || got.Always == nil {
+				t.Fatalf("ownership = %+v, want an ownership with Always", got)
+			}
+			want := append([]any{}, asList(normalize.Canonical(tc.kind.Spec.RestType, map[string]any{"assignment": tc.owned})["assignment"])...)
+			if got.Owned == nil || !reflect.DeepEqual(asJSON(t, got.Owned), asJSON(t, want)) {
+				t.Errorf("Owned =\n%s\nwant\n%s", mustJSON(t, got.Owned), mustJSON(t, want))
+			}
+			// The target type decides, whatever the oid.
+			for _, oid := range []string{fArchetypeOID, fServiceOID} {
+				if a := got.Always(liveArchetype(oid)); a != tc.archetype {
+					t.Errorf("Always(archetype %s) = %v, want %v", oid, a, tc.archetype)
+				}
+			}
+			if got.Always(liveRole) {
+				t.Errorf("Always(role) = true, want false")
+			}
+			// The holderType assignment counts whatever its content.
+			if a := got.Always(liveHolder); a != tc.holder {
+				t.Errorf("Always(holderType) = %v, want %v", a, tc.holder)
+			}
+		})
+	}
+
+	t.Run("extra_assignments_are_owned", func(t *testing.T) {
+		m := baseModel()
+		m.Name = str("x")
+		m.Extra = dyn(t, map[string]any{"assignment": []any{
+			map[string]any{"targetRef": map[string]any{"oid": fRoleOID, "type": "RoleType"}, "order": int64(2)},
+		}})
+		got, diags := focusOwnership(ctx, roleKind, m)
+		noErrors(t, diags)
+		if got == nil {
+			t.Fatal("no ownership")
+		}
+		if len(got.Owned) != 1 {
+			t.Fatalf("Owned = %s, want the one extra assignment", mustJSON(t, got.Owned))
+		}
+	})
+
+	t.Run("inducements_are_not_owned", func(t *testing.T) {
+		m := baseModel()
+		m.Name = str("x")
+		m.Inducements = []assignmentModel{block(target(fServiceOID, "ServiceType"))}
+		got, diags := focusOwnership(ctx, roleKind, m)
+		noErrors(t, diags)
+		if got == nil {
+			t.Fatal("no ownership")
+		}
+		if len(got.Owned) != 0 {
+			t.Errorf("Owned = %s, want none", mustJSON(t, got.Owned))
+		}
+	})
+
+	t.Run("body_error_is_reported", func(t *testing.T) {
+		m := baseModel()
+		m.Name = str("x")
+		m.Extra = dyn(t, []any{"not", "an", "object"})
+		got, diags := focusOwnership(ctx, roleKind, m)
+		if !diags.HasError() || got != nil {
+			t.Errorf("ownership = %+v, diags = %q; want an error and no ownership", got, diagText(diags))
+		}
+	})
+}
+
+func TestFocusFromBody_unmanagedAssignmentsFollowsPrior(t *testing.T) {
+	ctx := context.Background()
+	m := baseModel()
+	m.Name, m.UnmanagedAssignments = str("x"), str(unmanagedKeep)
+	m.Assignments = []assignmentModel{block(target(fRoleOID, "RoleType"))}
+	body, diags := focusToBody(ctx, m, roleKind, false)
+	noErrors(t, diags)
+	actual := serverView(t, "roles", body)
+
+	got, diags := focusFromBody(ctx, actual, m, roleKind)
+	noErrors(t, diags)
+	if got.UnmanagedAssignments.ValueString() != unmanagedKeep {
+		t.Errorf("unmanaged_assignments = %v, want it kept from the prior state", got.UnmanagedAssignments)
+	}
+
+	got, diags = focusFromBody(ctx, actual, importStub(), roleKind)
+	noErrors(t, diags)
+	if !got.UnmanagedAssignments.IsNull() {
+		t.Errorf("unmanaged_assignments after import = %v, want null", got.UnmanagedAssignments)
+	}
+}
+
+func TestFocusSchema_unmanagedAssignments(t *testing.T) {
+	ctx := context.Background()
+	for name, newResource := range map[string]func() resource.Resource{
+		"service": NewServiceResource, "role": NewRoleResource, "org": NewOrgResource, "archetype": NewArchetypeResource,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var resp resource.SchemaResponse
+			newResource().Schema(ctx, resource.SchemaRequest{}, &resp)
+			a, ok := resp.Schema.Attributes["unmanaged_assignments"].(schema.StringAttribute)
+			if !ok {
+				t.Fatalf("unmanaged_assignments is %T, want an optional string attribute", resp.Schema.Attributes["unmanaged_assignments"])
+			}
+			// No default and not computed: either would plan a diff on every
+			// existing resource.
+			if !a.Optional || a.Required || a.Computed || a.Default != nil {
+				t.Errorf("attribute = %+v, want optional with no default and not computed", a)
+			}
+			if !strings.Contains(a.Description, "Drift semantics") {
+				t.Errorf("description does not point to the README: %s", a.Description)
+			}
+			for value, wantErr := range map[string]bool{"keep": false, "remove": false, "maybe": true, "": true, "Keep": true} {
+				var diags diag.Diagnostics
+				for _, v := range a.Validators {
+					r := &validator.StringResponse{}
+					v.ValidateString(ctx, validator.StringRequest{Path: path.Root("unmanaged_assignments"), ConfigValue: str(value)}, r)
+					diags.Append(r.Diagnostics...)
+				}
+				if diags.HasError() != wantErr {
+					t.Errorf("%q: error = %v, want %v", value, diags.HasError(), wantErr)
+				}
+			}
+			r := &validator.StringResponse{}
+			for _, v := range a.Validators {
+				v.ValidateString(ctx, validator.StringRequest{ConfigValue: types.StringNull()}, r)
+			}
+			if r.Diagnostics.HasError() {
+				t.Errorf("null is rejected: %s", diagText(r.Diagnostics))
+			}
+		})
 	}
 }
