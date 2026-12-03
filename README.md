@@ -124,7 +124,7 @@ Both data sources fail when nothing matches or more than one object matches.
 | Rule | Behaviour |
 |---|---|
 | No silent overwrite | Creating an object whose `oid` already exists fails and writes nothing; the error says to import it. |
-| `adopt_existing = true` | The existing object is adopted into state instead, and the configuration is applied to it as an update. The configuration must describe the whole object: items midPoint holds that are not configured (other than server-managed ones) are removed on the first apply. The plan warning lists the changes the update will send. Meant for midPoint's built-in objects (`00000000-0000-0000-0000-*`). Default `false`. See [Adopting a built-in](#adopting-a-built-in). |
+| `adopt_existing = true` | The existing object is adopted into state instead, and the configuration is applied to it as an update. The configuration must describe the whole object: items midPoint holds that are not configured (other than server-managed ones) are removed on the first apply, except assignments, with `unmanaged_assignments = "keep"` on the role-like resources (see [Drift semantics](#drift-semantics)). The plan warning lists the changes the update will send. Meant for midPoint's built-in objects (`00000000-0000-0000-0000-*`). Default `false`. See [Adopting a built-in](#adopting-a-built-in). |
 | Adopted objects are not destroyed | While a resource has `adopt_existing = true` in state, destroying it (or replacing it) fails and sends nothing: "<type>/<oid> was adopted from midPoint; refusing to delete it". To stop managing it, remove it from state with a `removed { lifecycle { destroy = false } }` block; set `force_destroy = true` to delete it anyway. |
 | `force_destroy = true` | Required to delete a service, role, org or archetype that still has members (objects assigned to it or holding it in `roleMembershipRef`), or a resource that still has shadows. Without it the delete fails and names the first few. `midpoint_object` applies the same check for `roles`, `services`, `orgs`, `archetypes` and `resources`. Marks, tasks and object templates are deleted without a check. It also lifts the refusal to delete an adopted object. Default `false`. |
 | `overwrite` never sent | Only when listed in a resource's `options`. |
@@ -275,12 +275,14 @@ list sends no options.
   - The `archetype` assignment, and `holder_type` on `midpoint_archetype`,
     are always Terraform's: another archetype assigned in midPoint is drift, and
     the apply restores the configured one.
-  - The apply that sets `"keep"`, and the first apply after an import with
-    `"keep"` configured, own only the configured assignments. The plan shows the
+  - The apply that sets `"keep"`, the first apply after an import with `"keep"`
+    configured, and an adoption (`adopt_existing = true`) with it, own only the
+    configured assignments. On a switch or an import the plan shows the
     unconfigured assignments in state as removed, with a warning (skipped when
     the configuration has values unknown at plan time); they stay in midPoint
-    and are no longer tracked. A block removed in that same apply is not owned
-    yet, so its assignment stays in midPoint too. See
+    and are no longer tracked. An adoption keeps them too, and its plan warning
+    does not list them. A block removed in that same apply is not owned yet, so
+    its assignment stays in midPoint too. See
     [`docs/upgrading.md`](docs/upgrading.md#keeping-assignments-made-in-midpoint)
     to move off `ignore_changes = [assignment]`.
   - The apply that changes `"keep"` to `"remove"`, or unsets it, still deletes
