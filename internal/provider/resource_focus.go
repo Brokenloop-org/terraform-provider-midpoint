@@ -3,10 +3,12 @@ package provider
 import (
 	"context"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -94,6 +96,14 @@ func focusSchema(kind focusKind, attributes map[string]schema.Attribute) schema.
 		"delegable":       schema.BoolAttribute{Description: "Whether its holders can delegate it.", Optional: true},
 		"archetype": str("OID of the archetype, written as an assignment to it. On read that assignment is shown here " +
 			"(after an import, or when archetype was set); do not also write it as an assignment block."),
+		"unmanaged_assignments": schema.StringAttribute{
+			Description: "\"keep\": assignments in midPoint that the configuration does not hold (for example made by operators " +
+				"in the GUI) are not drift and are never changed or deleted; the configured ones, archetype and holder_type stay " +
+				"managed. Unset or \"remove\": every unconfigured assignment is drift and removed. Covers assignment only, not " +
+				"inducement. See Drift semantics in the README.",
+			Optional:   true,
+			Validators: []validator.String{stringvalidator.OneOf(unmanagedRemove, unmanagedKeep)},
+		},
 		"extension": schema.DynamicAttribute{
 			Description: "Schema extension items, e.g. { costCenter = \"CC-123\" }. Values are scalars or lists. Each item " +
 				"must be defined by a midPoint schema extension: midPoint rejects an undefined item on a write that is not " +
