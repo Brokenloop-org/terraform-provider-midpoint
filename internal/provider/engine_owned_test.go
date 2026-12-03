@@ -459,3 +459,33 @@ func TestEngineAdoptionWarning_keep(t *testing.T) {
 		t.Fatalf("the actual body passed in was modified: %d assignments left", n)
 	}
 }
+
+// TestEngineAdoptionWarning_keepListsRewrittenDeltas checks that the keep-mode
+// adoption warning lists the deltas the update sends after keepModeDeltas,
+// not the raw ones: removing the last owned assignment is a delete by id,
+// not a whole-item replace, and a delta keepModeDeltas refuses falls back to
+// the generic sentence.
+func TestEngineAdoptionWarning_keepListsRewrittenDeltas(t *testing.T) {
+	actual := map[string]any{
+		"name": "r",
+		"assignment": []any{
+			keepAssignment(keepRole1OID, 1, ""),
+			keepAssignment(keepRole2OID, 2, keepSOCOID),
+		},
+	}
+	desired := map[string]any{"name": "r"}
+	lead := "midpoint_role roles/o exists and will be adopted"
+
+	keep := &engine{spec: engineSpec{RestType: "roles"}, ownership: &assignmentOwnership{Owned: []any{keepAssignment(keepRole1OID, 0, "")}}}
+	got := keep.adoptionWarning(context.Background(), "midpoint_role", "o", desired, actual)
+	if want := lead + "; applying the configuration will send these changes:\n  delete assignment"; got != want {
+		t.Fatalf("keep mode warning:\n%s\nwant:\n%s", got, want)
+	}
+
+	// An owned value without a container id cannot be deleted by one.
+	actual["assignment"] = []any{keepAssignment(keepRole1OID, 0, ""), keepAssignment(keepRole2OID, 2, keepSOCOID)}
+	got = keep.adoptionWarning(context.Background(), "midpoint_role", "o", desired, actual)
+	if want := lead + "; the configured content is applied as an update"; got != want {
+		t.Fatalf("refused delta warning:\n%s\nwant:\n%s", got, want)
+	}
+}

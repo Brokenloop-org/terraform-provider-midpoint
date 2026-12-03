@@ -11,6 +11,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+
+	"github.com/Brokenloop-org/terraform-provider-midpoint/internal/delta"
 )
 
 // focusRootTypes are the midPoint types of the role-like resources, by name.
@@ -59,6 +61,19 @@ func newFocusResource[S any, P interface {
 			P(&out).setModel(m)
 			return &out, diags
 		},
+		ownership: func(ctx context.Context, op ownershipOp, plan, prior *S) (*assignmentOwnership, diag.Diagnostics) {
+			var models []focusModel
+			for _, s := range ownershipModels[S, P](op, plan, prior) {
+				models = append(models, P(s).model())
+			}
+			if len(models) == 0 {
+				return nil, nil
+			}
+			return focusOwnership(ctx, kind, models...)
+		},
+		planUpdate: func(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+			warnSwitchToKeep[S, P](ctx, kind, req, resp)
+		},
 		validate: func(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 			// A dynamic block whose for_each is not known yet leaves the
 			// whole list unknown; it is validated once known.
@@ -76,6 +91,80 @@ func newFocusResource[S any, P interface {
 			}
 			resp.Diagnostics.Append(validateFocus(ctx, P(&s).model(), kind)...)
 		},
+	}
+}
+
+// ownershipModels are the models whose assignments Terraform owns for op
+// (see typedResource.ownership), none for the strict two-way compare:
+//
+//   - opRead: the prior state, when it keeps unmanaged assignments;
+//   - opCreate and opPlan: the plan, when it keeps them;
+//   - opUpdate: the plan and the prior state when either keeps them, so that
+//     a removed block is deleted and switching off deletes nothing its plan
+//     did not show; the plan alone when it switches to keep, so that what the
+//     strict mode had put in state is not owned.
+func ownershipModels[S any, P interface {
+	*S
+	focusState
+}](op ownershipOp, plan, prior *S) []*S {
+	keeps := func(s *S) bool { return s != nil && keepsUnmanaged(P(s).model()) }
+	switch {
+	case op == opRead && keeps(prior):
+		return []*S{prior}
+	case (op == opCreate || op == opPlan) && keeps(plan):
+		return []*S{plan}
+	case op == opUpdate && keeps(plan) && !keeps(prior):
+		return []*S{plan}
+	case op == opUpdate && (keeps(plan) || keeps(prior)):
+		return []*S{plan, prior}
+	}
+	return nil
+}
+
+// switchToKeepSummary and switchToKeepDetail are the warning on a plan that
+// switches unmanaged_assignments to "keep" and shows assignments removed.
+const (
+	switchToKeepSummary = "Unconfigured assignments stay in midPoint"
+	switchToKeepDetail  = `unmanaged_assignments is switching to "keep": the assignments this plan shows as removed are not ` +
+		`in the configuration; they stay in midPoint and are no longer tracked. Only the configured assignments are ` +
+		`Terraform's from this apply on.`
+)
+
+// warnSwitchToKeep warns on the plan of an update that switches
+// unmanaged_assignments to "keep" when the prior state holds assignments the
+// plan does not: the plan shows them removed, but the apply owns the plan's
+// only and leaves them in midPoint. A configuration with unknown values is
+// not checked (focusOwnership would read an unknown archetype as unset).
+func warnSwitchToKeep[S any, P interface {
+	*S
+	focusState
+}](ctx context.Context, kind focusKind, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if !req.Config.Raw.IsFullyKnown() {
+		return
+	}
+	var plan, prior S
+	var diags diag.Diagnostics
+	diags.Append(req.Plan.Get(ctx, &plan)...)
+	diags.Append(req.State.Get(ctx, &prior)...)
+	if diags.HasError() || !keepsUnmanaged(P(&plan).model()) || keepsUnmanaged(P(&prior).model()) {
+		return
+	}
+	// A body error is reported by the apply; the warning is skipped.
+	planned, d := withoutComputedTargetOIDs(ctx, P(&plan).model(), req.Config)
+	diags.Append(d...)
+	if diags.HasError() {
+		return
+	}
+	owned, d := focusOwnership(ctx, kind, planned)
+	diags.Append(d...)
+	held, d := focusOwnership(ctx, kind, P(&prior).model())
+	diags.Append(d...)
+	if diags.HasError() {
+		return
+	}
+	kept := delta.KeepOwned(assignmentItem, owned.Owned, map[string]any{assignmentItem: held.Owned}, owned.Always)
+	if len(asList(kept[assignmentItem])) < len(held.Owned) {
+		resp.Diagnostics.AddWarning(switchToKeepSummary, switchToKeepDetail)
 	}
 }
 

@@ -702,7 +702,7 @@ const adoptionMaxChanges = 20
 // without values: they can hold secrets. A replace without a value removes
 // the item and says so. When the changes cannot be computed it falls back to
 // a generic sentence. With ownership set (see scope) the changes are those
-// against the owned assignments only.
+// against the owned assignments only, as keepModeDeltas rewrites them.
 func (e *engine) adoptionWarning(ctx context.Context, address, oid string, desired, actual map[string]any) string {
 	lead := fmt.Sprintf("%s %s exists and will be adopted", address, e.ref(oid))
 	if desired == nil {
@@ -714,6 +714,10 @@ func (e *engine) adoptionWarning(ctx context.Context, address, oid string, desir
 		actual = e.scope(normalize.Canonical(e.spec.RestType, actual))
 	}
 	equal, deltas, err := e.reconcile(ctx, desired, actual)
+	if err == nil && !equal && e.ownership != nil {
+		// What the update will really send (see update).
+		deltas, err = keepModeDeltas(deltas, actual)
+	}
 	if err != nil {
 		return lead + "; the configured content is applied as an update"
 	}
