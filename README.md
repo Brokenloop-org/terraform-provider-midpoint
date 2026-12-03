@@ -258,6 +258,41 @@ list sends no options.
   construction `resource`, `kind` or `intent`, or `order`) is a different
   value: it is applied as a delete of the old value and an add of the new
   one, so the container id changes.
+- **Assignments made in midPoint.** By default an assignment the configuration
+  does not hold is drift, as above. `unmanaged_assignments = "keep"`, on
+  `midpoint_service`, `midpoint_role`, `midpoint_org` and `midpoint_archetype`,
+  leaves such an assignment alone: refresh keeps it out of state, no plan shows
+  it, and no update or apply changes or deletes it, even one an operator added
+  between the plan and the apply. Use it when operators place an object in the
+  midPoint GUI, for example by assigning a role with an `orgRef`. It covers
+  `assignment` only, not `inducement`.
+  - Terraform owns the assignments in the configuration and in the prior state,
+    so a configured assignment is added when it is missing and changed in place
+    when it differs, and one whose block you remove is deleted. An assignment
+    is matched by the content key above plus its `orgRef` and `tenantRef`, so
+    "role R" in the configuration does not claim an operator's "role R in org
+    SOC-A".
+  - The `archetype` assignment, and `holder_type` on `midpoint_archetype`,
+    are always Terraform's: another archetype assigned in midPoint is drift, and
+    the apply restores the configured one.
+  - The apply that sets `"keep"`, and the first apply after an import with
+    `"keep"` configured, own only the configured assignments. The plan shows the
+    unconfigured assignments in state as removed, with a warning (skipped when
+    the configuration has values unknown at plan time); they stay in midPoint
+    and are no longer tracked. A block removed in that same apply is not owned
+    yet, so its assignment stays in midPoint too. See
+    [`docs/upgrading.md`](docs/upgrading.md#keeping-assignments-made-in-midpoint)
+    to move off `ignore_changes = [assignment]`.
+  - The apply that changes `"keep"` to `"remove"`, or unsets it, still deletes
+    only what its plan showed. The next refresh compares strictly, so the
+    assignments made in midPoint then show as drift, and the plan after that
+    removes them.
+  - Known edges. A configured assignment claims any live assignment with the
+    same key, including an identical one an operator made: Terraform then edits
+    it in place and deletes it with its block. An operator who edits the target,
+    `order`, `orgRef` or `tenantRef` of an owned assignment in midPoint makes it
+    unowned: it leaves state, the plan adds the configured one again, and
+    midPoint ends up with both.
 
 ### Invalid items
 

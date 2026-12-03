@@ -61,6 +61,7 @@ resource "midpoint_org" "acme_it" {
 - `requestable` (Boolean) Whether users can request it.
 - `risk_level` (String) Risk level (riskLevel).
 - `tenant` (Boolean) Whether the org is a tenant.
+- `unmanaged_assignments` (String) "keep": assignments in midPoint that the configuration does not hold (for example made by operators in the GUI) are not drift and are never changed or deleted; the configured ones, archetype and holder_type stay managed. Unset or "remove": every unconfigured assignment is drift and removed. Covers assignment only, not inducement. See Drift semantics in the README.
 
 ### Read-Only
 

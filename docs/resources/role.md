@@ -92,6 +92,7 @@ resource "midpoint_role" "platform_team" {
 - `options` (List of String) midPoint execution options sent on create and update, e.g. raw, isImport, reevaluateSearchFilters. When unset, the provider default_options entry for role applies, else the built-in defaults: isImport, raw on create and raw on update. An empty list sends no options. overwrite is sent only when listed here; reevaluateSearchFilters is added to any write that sends a reference with a filter and no oid.
 - `requestable` (Boolean) Whether users can request it.
 - `risk_level` (String) Risk level (riskLevel).
+- `unmanaged_assignments` (String) "keep": assignments in midPoint that the configuration does not hold (for example made by operators in the GUI) are not drift and are never changed or deleted; the configured ones, archetype and holder_type stay managed. Unset or "remove": every unconfigured assignment is drift and removed. Covers assignment only, not inducement. See Drift semantics in the README.
 
 ### Read-Only
 
