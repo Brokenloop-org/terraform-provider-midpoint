@@ -249,7 +249,7 @@ func (r *objectResource) ModifyPlan(ctx context.Context, req resource.ModifyPlan
 				}
 			}
 			resp.Diagnostics.AddWarning("Existing object will be adopted",
-				eng.adoptionWarning(ctx, "midpoint_object", plan.OID.ValueString(), desired, existing.Body))
+				eng.adoptionWarning(ctx, "midpoint_object", plan.OID.ValueString(), desired, existing.Body, false))
 		case !errors.Is(err, client.ErrNotFound):
 			tflog.Debug(ctx, "cannot check for an object to adopt", map[string]any{"type": spec.RestType, "oid": plan.OID.ValueString(), "error": err.Error()})
 		}

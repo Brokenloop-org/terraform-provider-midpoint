@@ -289,8 +289,17 @@ func (r *typedResource[S]) ModifyPlan(ctx context.Context, req resource.ModifyPl
 				}
 			}
 		}
+		// Whether the plan keeps unconfigured assignments, for a warning
+		// whose changes cannot be listed (no ownership was computed).
+		var keeps bool
+		if r.ownership != nil {
+			var mode types.String
+			if d := req.Plan.GetAttribute(ctx, path.Root("unmanaged_assignments"), &mode); !d.HasError() {
+				keeps = !mode.IsNull() && !mode.IsUnknown() && mode.ValueString() == unmanagedKeep
+			}
+		}
 		resp.Diagnostics.AddWarning("Existing object will be adopted",
-			eng.adoptionWarning(ctx, "midpoint_"+r.name, oid.ValueString(), desired, existing.Body))
+			eng.adoptionWarning(ctx, "midpoint_"+r.name, oid.ValueString(), desired, existing.Body, keeps))
 	case !errors.Is(err, client.ErrNotFound):
 		tflog.Debug(ctx, "cannot check for an object to adopt", map[string]any{"type": r.spec.RestType, "oid": oid.ValueString(), "error": err.Error()})
 	}

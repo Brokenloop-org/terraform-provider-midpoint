@@ -444,13 +444,13 @@ func TestEngineAdoptionWarning_keep(t *testing.T) {
 	adoption := "roles/o exists and will be adopted"
 
 	def := &engine{spec: engineSpec{RestType: "roles"}}
-	got := def.adoptionWarning(context.Background(), "midpoint_role", "o", desired, actual)
+	got := def.adoptionWarning(context.Background(), "midpoint_role", "o", desired, actual, false)
 	if !strings.Contains(got, "  delete assignment") {
 		t.Fatalf("default mode warning lacks the delete of the unowned assignment (the control of this test):\n%s", got)
 	}
 
 	keep := &engine{spec: engineSpec{RestType: "roles"}, ownership: &assignmentOwnership{Owned: []any{archetypeAssignment(engArchetypeOID)}}}
-	got = keep.adoptionWarning(context.Background(), "midpoint_role", "o", desired, actual)
+	got = keep.adoptionWarning(context.Background(), "midpoint_role", "o", desired, actual, false)
 	want := "midpoint_role " + adoption + "; applying the configuration will send these changes:\n  replace description"
 	if got != want {
 		t.Fatalf("keep mode warning:\n%s\nwant:\n%s", got, want)
@@ -477,15 +477,44 @@ func TestEngineAdoptionWarning_keepListsRewrittenDeltas(t *testing.T) {
 	lead := "midpoint_role roles/o exists and will be adopted"
 
 	keep := &engine{spec: engineSpec{RestType: "roles"}, ownership: &assignmentOwnership{Owned: []any{keepAssignment(keepRole1OID, 0, "")}}}
-	got := keep.adoptionWarning(context.Background(), "midpoint_role", "o", desired, actual)
+	got := keep.adoptionWarning(context.Background(), "midpoint_role", "o", desired, actual, false)
 	if want := lead + "; applying the configuration will send these changes:\n  delete assignment"; got != want {
 		t.Fatalf("keep mode warning:\n%s\nwant:\n%s", got, want)
 	}
 
 	// An owned value without a container id cannot be deleted by one.
 	actual["assignment"] = []any{keepAssignment(keepRole1OID, 0, ""), keepAssignment(keepRole2OID, 2, keepSOCOID)}
-	got = keep.adoptionWarning(context.Background(), "midpoint_role", "o", desired, actual)
+	got = keep.adoptionWarning(context.Background(), "midpoint_role", "o", desired, actual, false)
 	if want := lead + "; the configured content is applied as an update"; got != want {
 		t.Fatalf("refused delta warning:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestEngineAdoptionWarning_keepFallback checks the sentence of an adoption
+// whose changes cannot be listed: in keep mode, with an ownership or with a
+// plan that keeps but no ownership (its computation failed), unconfigured
+// assignments are not removed.
+func TestEngineAdoptionWarning_keepFallback(t *testing.T) {
+	actual := map[string]any{"name": "r"}
+	lead := "midpoint_role roles/o exists and will be adopted; the configured content is applied as an update. " +
+		"Some configured values are known only during apply, so the changes cannot be listed; "
+	strict := lead + "items the configuration leaves out are removed."
+
+	def := &engine{spec: engineSpec{RestType: "roles"}}
+	if got := def.adoptionWarning(context.Background(), "midpoint_role", "o", nil, actual, false); got != strict {
+		t.Fatalf("default mode fallback:\n%s\nwant:\n%s", got, strict)
+	}
+
+	keep := &engine{spec: engineSpec{RestType: "roles"}, ownership: &assignmentOwnership{Owned: []any{}}}
+	for name, got := range map[string]string{
+		"ownership":  keep.adoptionWarning(context.Background(), "midpoint_role", "o", nil, actual, false),
+		"plan keeps": def.adoptionWarning(context.Background(), "midpoint_role", "o", nil, actual, true),
+	} {
+		if got != lead+adoptionKeepFallback {
+			t.Errorf("%s fallback:\n%s\nwant:\n%s", name, got, lead+adoptionKeepFallback)
+		}
+	}
+	if !strings.Contains(adoptionKeepFallback, `unconfigured assignments, which stay (unmanaged_assignments = "keep"`) {
+		t.Errorf("keep fallback does not say unconfigured assignments stay: %s", adoptionKeepFallback)
 	}
 }

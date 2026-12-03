@@ -695,6 +695,12 @@ func pruneValue(v any) (any, bool) {
 // adoptionMaxChanges caps the changes the adoption warning lists.
 const adoptionMaxChanges = 20
 
+// adoptionKeepFallback ends the adoption warning whose changes cannot be
+// listed in keep mode.
+const adoptionKeepFallback = `items the configuration leaves out are removed, except unconfigured assignments, which stay ` +
+	`(unmanaged_assignments = "keep"; while archetype or holder_type is set, other archetype or holderType ` +
+	`assignments are removed).`
+
 // adoptionWarning is the detail of the plan-time warning for adopting the
 // existing object oid, read as actual, with the configured body desired
 // (nil when it is not known at plan time). It lists the item deltas the
@@ -702,12 +708,18 @@ const adoptionMaxChanges = 20
 // without values: they can hold secrets. A replace without a value removes
 // the item and says so. When the changes cannot be computed it falls back to
 // a generic sentence. With ownership set (see scope) the changes are those
-// against the owned assignments only, as keepModeDeltas rewrites them.
-func (e *engine) adoptionWarning(ctx context.Context, address, oid string, desired, actual map[string]any) string {
+// against the owned assignments only, as keepModeDeltas rewrites them. keeps
+// says the plan keeps unconfigured assignments (unmanaged_assignments =
+// "keep") when no ownership is set: the generic sentence then says so.
+func (e *engine) adoptionWarning(ctx context.Context, address, oid string, desired, actual map[string]any, keeps bool) string {
 	lead := fmt.Sprintf("%s %s exists and will be adopted", address, e.ref(oid))
 	if desired == nil {
-		return lead + "; the configured content is applied as an update. Some configured values are known " +
-			"only during apply, so the changes cannot be listed; items the configuration leaves out are removed."
+		lead += "; the configured content is applied as an update. Some configured values are known " +
+			"only during apply, so the changes cannot be listed; "
+		if e.ownership != nil || keeps {
+			return lead + adoptionKeepFallback
+		}
+		return lead + "items the configuration leaves out are removed."
 	}
 	if e.ownership != nil {
 		// actual is the body as midPoint returned it; scope takes a canonical one.

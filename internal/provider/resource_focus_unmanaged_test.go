@@ -664,3 +664,19 @@ resource "midpoint_service" "app" {
 		CheckDestroy: checkGone(s, "services", &oid),
 	})
 }
+
+// TestService_adoptKeepWithUnknownConfigSaysAssignmentsStay checks the
+// adoption warning of a keep-mode plan whose configuration is known only
+// during apply: it does not say every unconfigured item is removed.
+func TestService_adoptKeepWithUnknownConfigSaysAssignmentsStay(t *testing.T) {
+	s := newTestStub(t)
+	putPlacedService(s, "old")
+	cfg := `
+resource "midpoint_role" "other" {
+  name = "other"
+}
+` + keepServiceConfig(unmanagedKeep, "a", false, "  adopt_existing = true\n  identifier     = midpoint_role.other.oid\n")
+	assertAdoptionPlan(t, s, cfg, "midpoint_service services/"+stubServiceOID+" exists and will be adopted; "+
+		"the configured content is applied as an update. Some configured values are known only during apply, "+
+		"so the changes cannot be listed; "+adoptionKeepFallback)
+}
