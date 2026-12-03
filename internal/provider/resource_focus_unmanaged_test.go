@@ -401,8 +401,9 @@ func TestService_importThenKeep(t *testing.T) {
 	putPlacedService(s, "a")
 	oid := stubServiceOID
 	cfg := keepServiceConfig(unmanagedKeep, "a", false, "")
+	rec := &recordedDiags{}
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: stubProviderFactories(t, s),
+		ProtoV6ProviderFactories: recordingProviderFactories(t, s, rec),
 		Steps: []resource.TestStep{
 			{
 				Config:             cfg,
@@ -413,9 +414,22 @@ func TestService_importThenKeep(t *testing.T) {
 			},
 			{
 				// The first apply after the import switches to keep: it owns
-				// the configuration only.
+				// the configuration only. The imported state holds the
+				// placement, which the plan shows removed, with the warning.
 				Config: cfg,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(keepServiceAddr, plancheck.ResourceActionUpdate)},
+				},
 				Check: checkStub(func() error {
+					got := rec.warnings(switchOnSummary)
+					if len(got) == 0 {
+						return fmt.Errorf("no %q warning on the first plan after the import", switchOnSummary)
+					}
+					for _, g := range got {
+						if g != switchOnDetail {
+							return fmt.Errorf("warning detail =\n%s\nwant\n%s", g, switchOnDetail)
+						}
+					}
 					if err := noAssignmentDelta(t, s, 0); err != nil {
 						return err
 					}
