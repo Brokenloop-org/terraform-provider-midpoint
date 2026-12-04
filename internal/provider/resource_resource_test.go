@@ -986,3 +986,35 @@ func TestResource_refreshSchemaNeverWithStaticDefinitionPlans(t *testing.T) {
 		}},
 	})
 }
+
+// TestResource_refreshSchemaOnAdoption: an adoption applies the configuration
+// as an update, so refresh_schema applies to it too.
+func TestResource_refreshSchemaOnAdoption(t *testing.T) {
+	s := newTestStub(t)
+	s.Put("resources", map[string]any{
+		"oid": stubResourceOID, "name": "csv",
+		"connectorConfiguration": map[string]any{"configurationProperties": map[string]any{
+			"@ns": "urn:csv", "filePath": "/data/accounts.csv"}},
+	})
+	attrs := `  refresh_schema = "on_connector_change"
+  adopt_existing = true
+  force_destroy  = true`
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: stubProviderFactories(t, s),
+		Steps: []resource.TestStep{{
+			Config: refreshConfig("/data/accounts-dept.csv", loginOnly, attrs),
+			Check: checkStub(func() error {
+				var got []string
+				for _, r := range s.Requests() {
+					if r.Method == "PATCH" || (r.Method == "POST" && strings.HasSuffix(r.Path, "/test")) {
+						got = append(got, r.Method+" "+strings.Join(r.Query["options"], ","))
+					}
+				}
+				if len(got) < 3 || got[1] != "PATCH raw" || got[2] != "POST " {
+					return fmt.Errorf("requests = %q, want the connector PATCH, the raw schema drop and the test first", got)
+				}
+				return nil
+			}),
+		}},
+	})
+}

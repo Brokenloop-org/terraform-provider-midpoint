@@ -273,6 +273,7 @@ var yamlRoots = map[string]string{
 	"../../examples/resources/midpoint_role/only-employees.yaml":             "MappingType",
 	"../../testacc/fixtures/csv-resource/schema-handling.yaml":               "SchemaHandlingType",
 	"../../testacc/fixtures/csv-resource/schema-handling-extra-inbound.yaml": "SchemaHandlingType",
+	"../../testacc/fixtures/csv-resource/schema-handling-dept.yaml":          "SchemaHandlingType",
 }
 
 // yamlUnchecked lists YAML files whose content is defined per connector.

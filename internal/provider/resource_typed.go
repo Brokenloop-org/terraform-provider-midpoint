@@ -79,7 +79,7 @@ type typedResource[S any] struct {
 	// the strict two-way compare.
 	ownership func(ctx context.Context, op ownershipOp, plan, prior *S) (*assignmentOwnership, diag.Diagnostics)
 	// configureEngine sets per-resource engine settings from s, the plan,
-	// before an update is sent; nil for none.
+	// before an update (or the update of an adoption) is sent; nil for none.
 	configureEngine func(s *S, eng *engine)
 	// planUpdate runs in ModifyPlan on the plan of an update; nil for none.
 	planUpdate func(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse)
@@ -344,6 +344,9 @@ func (r *typedResource[S]) Create(ctx context.Context, req resource.CreateReques
 	if adopted {
 		// A failed update leaves an adopted object out of state (see
 		// midpoint_object).
+		if r.configureEngine != nil {
+			r.configureEngine(&s, eng)
+		}
 		resp.Diagnostics.Append(eng.update(ctx, oid, desired, st.Options)...)
 		if resp.Diagnostics.HasError() {
 			return
