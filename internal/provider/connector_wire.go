@@ -94,11 +94,33 @@ func connectorDeltas(desired map[string]any, deltas []client.ItemDelta) []client
 		case path == configurationPropertiesPath:
 			d.Value = typedProperties(d.Value, ns)
 		case strings.HasPrefix(path, configurationPropertiesPath+"/"):
+			d.Path = qualifyPropertyPath(d.Path, ns)
 			d.Value = typedValue(d.Value)
 		}
 		out[i] = d
 	}
 	return out
+}
+
+// qualifyPropertyPath returns path, a delta path below
+// connectorConfiguration/configurationProperties, with its property segment
+// (the one right after configurationProperties) qualified with ns:
+// "declare namespace cp='<ns>'; .../configurationProperties/cp:<prop>...".
+// Unqualified, midPoint resolves a property named like a common-3 item (e.g.
+// mapping) to that item and fails the change. Container ids and the
+// segments after the property are kept. Any other path, or an empty ns, is
+// returned as it is.
+func qualifyPropertyPath(path, ns string) string {
+	if ns == "" {
+		return path
+	}
+	segments := strings.Split(path, "/")
+	plain := strings.Split(stripContainerIDs(path), "/")
+	if len(plain) < 3 || plain[0] != connectorConfigurationItem || plain[1] != "configurationProperties" {
+		return path
+	}
+	segments[2] = "cp:" + segments[2]
+	return "declare namespace cp='" + ns + "'; " + strings.Join(segments, "/")
 }
 
 // configuredPropertiesNS is the "@ns" of the configured

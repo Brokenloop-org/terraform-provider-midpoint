@@ -111,7 +111,8 @@ func TestConnectorDeltas(t *testing.T) {
 			in := []client.ItemDelta{{ModificationType: tc.mod, Path: tc.path, Value: wireJSON(t, tc.value)}}
 			before := []client.ItemDelta{{ModificationType: tc.mod, Path: tc.path, Value: wireJSON(t, tc.value)}}
 			got := connectorDeltas(desired, in)
-			want := []client.ItemDelta{{ModificationType: tc.mod, Path: tc.path, Value: wireJSON(t, tc.want)}}
+			// The path is checked by TestConnectorDeltas_qualifiesPropertyPath.
+			want := []client.ItemDelta{{ModificationType: tc.mod, Path: got[0].Path, Value: wireJSON(t, tc.want)}}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("got  %s\nwant %s", mustJSON(t, got), mustJSON(t, want))
 			}
@@ -119,5 +120,51 @@ func TestConnectorDeltas(t *testing.T) {
 				t.Errorf("input mutated: %s", mustJSON(t, in))
 			}
 		})
+	}
+}
+
+func TestQualifyPropertyPath(t *testing.T) {
+	const cp = "connectorConfiguration/configurationProperties"
+	const decl = "declare namespace cp='urn:c'; "
+	tests := []struct{ name, path, ns, want string }{
+		{"property", cp + "/mapping", "urn:c", decl + cp + "/cp:mapping"},
+		{"container id kept", "connectorConfiguration[3]/configurationProperties/host", "urn:c",
+			decl + "connectorConfiguration[3]/configurationProperties/cp:host"},
+		{"only the property segment", cp + "/p/sub", "urn:c", decl + cp + "/cp:p/sub"},
+		{"configuration properties whole", cp, "urn:c", cp},
+		{"connector configuration whole", "connectorConfiguration", "urn:c", "connectorConfiguration"},
+		{"pool configuration", "connectorConfiguration/connectorPoolConfiguration/maxObjects", "urn:c",
+			"connectorConfiguration/connectorPoolConfiguration/maxObjects"},
+		{"other item", "schemaHandling/objectType", "urn:c", "schemaHandling/objectType"},
+		{"no namespace", cp + "/mapping", "", cp + "/mapping"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := qualifyPropertyPath(tc.path, tc.ns); got != tc.want {
+				t.Errorf("qualifyPropertyPath(%q, %q) = %q, want %q", tc.path, tc.ns, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestConnectorDeltas_qualifiesPropertyPath: a property named like a common-3
+// item (mapping) is sent qualified with the configured namespace and typed.
+func TestConnectorDeltas_qualifiesPropertyPath(t *testing.T) {
+	desired := wireMap(t, `{"connectorConfiguration":{"configurationProperties":{"@ns":"urn:c","mapping":"m2"}}}`)
+	in := []client.ItemDelta{
+		{ModificationType: "replace", Path: "connectorConfiguration/configurationProperties/mapping", Value: "m2"},
+		{ModificationType: "replace", Path: "description", Value: "d"},
+	}
+	got := connectorDeltas(desired, in)
+	want := []client.ItemDelta{
+		{ModificationType: "replace", Path: "declare namespace cp='urn:c'; connectorConfiguration/configurationProperties/cp:mapping",
+			Value: map[string]any{"@type": "xsd:string", "@value": "m2"}},
+		{ModificationType: "replace", Path: "description", Value: "d"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %s\nwant %s", mustJSON(t, got), mustJSON(t, want))
+	}
+	if in[0].Path != "connectorConfiguration/configurationProperties/mapping" {
+		t.Errorf("input mutated: %s", in[0].Path)
 	}
 }

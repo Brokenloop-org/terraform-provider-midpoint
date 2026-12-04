@@ -782,3 +782,24 @@ func TestStub_unwrapsTypedValues(t *testing.T) {
 		"bindPassword": map[string]any{"@ns": "urn:t", "externalData": map[string]any{"provider": "env", "key": "K"}},
 	}})
 }
+
+// TestStubPatch_qualifiedPath: a path with a namespace declaration and a
+// prefixed segment addresses the same item as the plain path.
+func TestStubPatch_qualifiedPath(t *testing.T) {
+	s, c := newStub(t)
+	oid := s.Put("resources", map[string]any{"name": "r",
+		"connectorConfiguration": map[string]any{"configurationProperties": map[string]any{"@ns": "urn:c", "host": "h"}}})
+	deltas := []client.ItemDelta{{ModificationType: "replace",
+		Path:  "declare namespace cp='urn:c'; connectorConfiguration/configurationProperties/cp:host",
+		Value: map[string]any{"@type": "xsd:string", "@value": "h2"}}}
+	if err := c.Modify(context.Background(), "resources", oid, deltas, nil); err != nil {
+		t.Fatal(err)
+	}
+	cp := s.Get("resources", oid)["connectorConfiguration"].(map[string]any)["configurationProperties"].(map[string]any)
+	if cp["host"] != "h2" {
+		t.Errorf("host = %#v, want h2", cp["host"])
+	}
+	if _, ok := cp["cp:host"]; ok {
+		t.Error("stored the prefixed name")
+	}
+}

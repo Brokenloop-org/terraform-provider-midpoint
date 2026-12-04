@@ -799,9 +799,9 @@ func TestEngineUpdate_resourceTypesConnectorProperties(t *testing.T) {
 		t.Fatalf("sent %d PATCHes, want 1", len(patches))
 	}
 	want := map[string]any{"objectModification": map[string]any{"itemDelta": []any{
-		map[string]any{"modificationType": "replace", "path": "connectorConfiguration/configurationProperties/host",
+		map[string]any{"modificationType": "replace", "path": "declare namespace cp='urn:c'; connectorConfiguration/configurationProperties/cp:host",
 			"value": map[string]any{"@type": "xsd:string", "@value": "h2"}},
-		map[string]any{"modificationType": "add", "path": "connectorConfiguration/configurationProperties/bindPassword",
+		map[string]any{"modificationType": "add", "path": "declare namespace cp='urn:c'; connectorConfiguration/configurationProperties/cp:bindPassword",
 			"value": map[string]any{"@ns": prismTypesNS, "@type": "t:ProtectedStringType",
 				"externalData": map[string]any{"provider": "env", "key": "K"}}},
 	}}}
@@ -870,5 +870,8 @@ func TestEngineUpdate_objectResourceTypesConnectorProperties(t *testing.T) {
 	want := asJSON(t, map[string]any{"@type": "xsd:string", "@value": "h2"})
 	if got := deltas[0].(map[string]any)["value"]; !reflect.DeepEqual(got, want) {
 		t.Errorf("host value = %v, want %v", got, want)
+	}
+	if got, want := deltas[0].(map[string]any)["path"], "declare namespace cp='urn:c'; connectorConfiguration/configurationProperties/cp:host"; got != want {
+		t.Errorf("host path = %v, want %v", got, want)
 	}
 }
