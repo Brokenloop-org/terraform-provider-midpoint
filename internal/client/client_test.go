@@ -768,3 +768,18 @@ func TestTestResource_notFound(t *testing.T) {
 		t.Errorf("err = %v, want ErrNotFound", err)
 	}
 }
+
+// TestTestResource_messagePrefersFailedPartialResult: without a top message,
+// the message of a failed step wins over a note of a step that succeeded.
+func TestTestResource_messagePrefersFailedPartialResult(t *testing.T) {
+	c, _ := stub(t, reply{Status: http.StatusOK, Body: `{"object":{"status":"fatal_error",
+		"partialResults":[{"status":"success","message":"connector instantiated"},
+			{"status":"fatal_error","message":"File '/nope/x.csv' doesn't exists"}]}}`})
+	got, err := c.TestResource(context.Background(), testResourceOID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Message != "File '/nope/x.csv' doesn't exists" {
+		t.Errorf("message = %q, want the failed step's", got.Message)
+	}
+}

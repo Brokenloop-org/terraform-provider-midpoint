@@ -263,17 +263,34 @@ func (c *Client) TestResource(ctx context.Context, oid string) (TestResult, erro
 }
 
 // firstMessage returns the message of the OperationResult r or, when it has
-// none, the first message of its partial results, depth first.
+// none, the first message among its partial results, depth first, taken from
+// a result that did not succeed when there is one: a failed step names the
+// cause, a step that succeeded only adds a note.
 func firstMessage(r map[string]any) string {
+	if m := resultMessageWhere(r, func(status string) bool { return status != "success" }); m != "" {
+		return m
+	}
+	return resultMessageWhere(r, func(string) bool { return true })
+}
+
+// resultMessageWhere returns the message of r or, depth first, of a partial
+// result of it, from the first result whose status keep accepts. r itself is
+// always accepted: its status is the outcome being explained.
+func resultMessageWhere(r map[string]any, keep func(status string) bool) string {
 	if m, _ := r["message"].(string); m != "" {
 		return m
 	}
 	partials, _ := r["partialResults"].([]any)
 	for _, p := range partials {
-		if pm, ok := p.(map[string]any); ok {
-			if m := firstMessage(pm); m != "" {
-				return m
-			}
+		pm, ok := p.(map[string]any)
+		if !ok {
+			continue
+		}
+		if status, _ := pm["status"].(string); !keep(status) {
+			continue
+		}
+		if m := resultMessageWhere(pm, keep); m != "" {
+			return m
 		}
 	}
 	return ""

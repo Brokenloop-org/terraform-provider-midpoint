@@ -826,3 +826,18 @@ func TestStubTestResource(t *testing.T) {
 		t.Errorf("unknown oid: err = %v, want ErrNotFound", err)
 	}
 }
+
+// TestStubPatch_undeclaredPrefixKept: only prefixes the path declares are
+// removed; an item name with an undeclared prefix is stored as written.
+func TestStubPatch_undeclaredPrefixKept(t *testing.T) {
+	s, c := newStub(t)
+	oid := s.Put("roles", map[string]any{"name": "r"})
+	deltas := []client.ItemDelta{{ModificationType: "replace", Path: "extension/ext:costCenter", Value: "cc"}}
+	if err := c.Modify(context.Background(), "roles", oid, deltas, nil); err != nil {
+		t.Fatal(err)
+	}
+	ext, _ := s.Get("roles", oid)["extension"].(map[string]any)
+	if ext["ext:costCenter"] != "cc" {
+		t.Errorf("extension = %#v, want ext:costCenter stored as written", ext)
+	}
+}

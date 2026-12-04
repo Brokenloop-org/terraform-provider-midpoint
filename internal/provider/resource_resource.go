@@ -331,12 +331,13 @@ func validateResource(ctx context.Context, req resource.ValidateConfigRequest, r
 }
 
 // validateRefreshSchema refuses refresh_schema = "on_connector_change" with a
-// static schema.definition: the refresh clears schema/definition.
+// static schema.definition: the refresh clears schema/definition. A
+// definition not known yet is not refused; the check runs again once it is.
 func validateRefreshSchema(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var refresh, definition types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("refresh_schema"), &refresh)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("schema").AtName("definition"), &definition)...)
-	if refresh.ValueString() == refreshSchemaOnConnectorChange && !definition.IsNull() {
+	if refresh.ValueString() == refreshSchemaOnConnectorChange && !definition.IsNull() && !definition.IsUnknown() {
 		resp.Diagnostics.AddAttributeError(path.Root("refresh_schema"), "refresh_schema conflicts with schema.definition",
 			"refresh_schema = \"on_connector_change\" clears the schema midPoint holds (schema/definition) when the "+
 				"connector changes, which would delete the static schema.definition configured here. Remove one of them.")

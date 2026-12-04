@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
@@ -725,6 +726,13 @@ func TestResource_capabilitiesAndGenerationConstraintsAreNarrow(t *testing.T) {
 // with connector_configuration cc and returns its diagnostics.
 func validateResourceConfig(t *testing.T, cc any) diag.Diagnostics {
 	t.Helper()
+	return validateResourceConfigWith(t, cc, func(*resourceState) {})
+}
+
+// validateResourceConfigWith is validateResourceConfig with the model changed
+// by edit before validation.
+func validateResourceConfigWith(t *testing.T, cc any, edit func(*resourceState)) diag.Diagnostics {
+	t.Helper()
 	ctx := context.Background()
 	r := NewResourceResource()
 	var sr fwresource.SchemaResponse
@@ -750,6 +758,7 @@ func validateResourceConfig(t *testing.T, cc any) diag.Diagnostics {
 		Schema: types.ObjectNull(resourceSchemaAttrTypes), Extra: types.DynamicNull(),
 		RefreshSchema: types.StringNull(),
 	}
+	edit(&st)
 	state := tfsdk.State{Schema: sr.Schema}
 	if d := state.Set(ctx, &st); d.HasError() {
 		t.Fatal(d)
@@ -1017,4 +1026,25 @@ func TestResource_refreshSchemaOnAdoption(t *testing.T) {
 			}),
 		}},
 	})
+}
+
+// TestResource_refreshSchemaWithUnknownDefinitionValidates: a definition not
+// known at validation (computed from another resource) is not refused; only
+// a configured one is.
+func TestResource_refreshSchemaWithUnknownDefinitionValidates(t *testing.T) {
+	cc := map[string]any{"configurationProperties": map[string]any{"@ns": "urn:csv", "filePath": "/data/a.csv"}}
+	withDefinition := func(def types.String) func(*resourceState) {
+		return func(st *resourceState) {
+			st.RefreshSchema = types.StringValue(refreshSchemaOnConnectorChange)
+			st.Schema = types.ObjectValueMust(resourceSchemaAttrTypes, map[string]attr.Value{
+				"generation_constraints": types.DynamicNull(), "definition": def,
+			})
+		}
+	}
+	if diags := validateResourceConfigWith(t, cc, withDefinition(types.StringUnknown())); diags.HasError() {
+		t.Errorf("unknown definition: %v, want no error", diags)
+	}
+	if diags := validateResourceConfigWith(t, cc, withDefinition(types.StringValue("<xsd:schema/>"))); !diags.HasError() {
+		t.Error("known definition: no error, want refresh_schema refused")
+	}
 }

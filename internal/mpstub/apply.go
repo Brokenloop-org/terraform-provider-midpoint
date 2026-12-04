@@ -159,9 +159,11 @@ func applyDelta(obj map[string]any, mod, path string, value any) error {
 }
 
 // unqualified returns path without its namespace declarations ("declare
-// namespace p='...'; ...") and without the prefixes of its segments: the stub
-// stores items by local name.
+// namespace p='...'; ...") and without the declared prefixes of its segments:
+// the stub stores items by local name. A prefix the path does not declare is
+// kept as part of the name.
 func unqualified(path string) string {
+	declared := map[string]bool{}
 	for {
 		rest, ok := strings.CutPrefix(strings.TrimSpace(path), "declare namespace ")
 		if !ok {
@@ -171,12 +173,15 @@ func unqualified(path string) string {
 		if i < 0 {
 			break
 		}
+		if prefix, _, ok := strings.Cut(rest[:i], "="); ok {
+			declared[strings.TrimSpace(prefix)] = true
+		}
 		path = rest[i+1:]
 	}
 	steps := strings.Split(strings.TrimSpace(path), "/")
 	for i, step := range steps {
-		if j := strings.Index(step, ":"); j >= 0 {
-			steps[i] = step[j+1:]
+		if prefix, local, ok := strings.Cut(step, ":"); ok && declared[prefix] {
+			steps[i] = local
 		}
 	}
 	return strings.Join(steps, "/")
