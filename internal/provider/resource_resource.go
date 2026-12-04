@@ -64,7 +64,14 @@ type resourceState struct {
 	Capabilities           types.Dynamic `tfsdk:"capabilities"`
 	Schema                 types.Object  `tfsdk:"schema"`
 	Extra                  types.Dynamic `tfsdk:"extra"`
+	RefreshSchema          types.String  `tfsdk:"refresh_schema"`
 }
+
+// refresh_schema values.
+const (
+	refreshSchemaNever             = "never"
+	refreshSchemaOnConnectorChange = "on_connector_change"
+)
 
 func (s *resourceState) fields() simpleFields {
 	return simpleFields{
@@ -307,6 +314,7 @@ func resourceFromBody(ctx context.Context, s *resourceState, actual map[string]a
 // connector configuration holds a clear-text secret.
 func validateResource(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	simpleValidator(resourceSpec.ShortName, (*resourceState).fields)(ctx, req, resp)
+	validateRefreshSchema(ctx, req, resp)
 	var cc types.Dynamic
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("connector_configuration"), &cc)...)
 	if cc.IsNull() || cc.IsUnknown() {
@@ -319,6 +327,19 @@ func validateResource(ctx context.Context, req resource.ValidateConfigRequest, r
 				"and since midPoint stores it encrypted, every plan sends it again. Give it as an externalData "+
 				"reference to a midPoint secrets provider instead, e.g. { externalData = { provider = \"env\", "+
 				"key = \"...\" } }: only the reference is stored in state.")
+	}
+}
+
+// validateRefreshSchema refuses refresh_schema = "on_connector_change" with a
+// static schema.definition: the refresh clears schema/definition.
+func validateRefreshSchema(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var refresh, definition types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("refresh_schema"), &refresh)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("schema").AtName("definition"), &definition)...)
+	if refresh.ValueString() == refreshSchemaOnConnectorChange && !definition.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("refresh_schema"), "refresh_schema conflicts with schema.definition",
+			"refresh_schema = \"on_connector_change\" clears the schema midPoint holds (schema/definition) when the "+
+				"connector changes, which would delete the static schema.definition configured here. Remove one of them.")
 	}
 }
 
@@ -408,7 +429,9 @@ func NewResourceResource() resource.Resource {
 					"carry the connector's namespace as \"@ns\" (e.g. \"@ns\" = \"http://midpoint.evolveum.com/xml/ns/" +
 					"public/connector/icf-1/bundle/com.evolveum.polygon.connector-csv/com.evolveum.polygon." +
 					"connector.csv.CsvConnector\"), or midPoint stores them unqualified and the connector finds none. " +
-					"\"@ns\" is an annotation, never compared: a change to \"@ns\" alone is not detected. Property " +
+					"\"@ns\" is an annotation, never compared: a change to \"@ns\" alone is not detected. A changed " +
+					"property is addressed in that namespace, so a property named like a midPoint item (e.g. mapping) " +
+					"is not taken for it. Property " +
 					"values are sent with an explicit type, which midPoint converts to the property's own type, and " +
 					"configurationProperties sent whole (adopting or importing a resource that has none, or restoring " +
 					"them after they were removed in midPoint) carry the configured \"@ns\". Give a password or other " +
@@ -425,6 +448,19 @@ func NewResourceResource() resource.Resource {
 					"e.g. { create = { enabled = false } }. The native capabilities the connector reports are " +
 					"server-managed and never compared."),
 				"extra": extraAttribute(),
+				"refresh_schema": schema.StringAttribute{
+					Description: "When midPoint's cached resource schema is refreshed on an update: \"never\" (the " +
+						"default) or \"on_connector_change\". With \"on_connector_change\", an update that changes " +
+						"the connector or connector_configuration sends those changes first, clears the schema midPoint " +
+						"cached from the connector (schema/definition), runs the connection test, which fetches the " +
+						"schema again, and only then sends the other changes, so that schema handling can use object classes " +
+						"and attributes the new configuration brings, in the same apply. A connection test that does not " +
+						"pass fails the apply with its result, and the other changes are not sent. Use it for a connector " +
+						"whose schema follows its configuration. It cannot be combined with a static schema.definition, " +
+						"which the refresh would delete.",
+					Optional:   true,
+					Validators: []validator.String{stringvalidator.OneOf(refreshSchemaNever, refreshSchemaOnConnectorChange)},
+				},
 			}, map[string]schema.Block{
 				"connector": schema.SingleNestedBlock{
 					Description: "Required. The connector, found by a search filter on connectorType (and connectorVersion when " +
@@ -471,5 +507,8 @@ func NewResourceResource() resource.Resource {
 		importRead: resourceImportRead,
 		validate:   validateResource,
 		observe:    observeConnectorOID,
+		configureEngine: func(s *resourceState, eng *engine) {
+			eng.refreshSchema = s.RefreshSchema.ValueString() == refreshSchemaOnConnectorChange
+		},
 	}
 }

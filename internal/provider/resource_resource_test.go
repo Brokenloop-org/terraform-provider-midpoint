@@ -748,6 +748,7 @@ func validateResourceConfig(t *testing.T, cc any) diag.Diagnostics {
 		Connector: connector, ConnectorOID: types.StringNull(), ConnectorConfiguration: dyn,
 		SchemaHandling: types.DynamicNull(), Synchronization: types.DynamicNull(), Capabilities: types.DynamicNull(),
 		Schema: types.ObjectNull(resourceSchemaAttrTypes), Extra: types.DynamicNull(),
+		RefreshSchema: types.StringNull(),
 	}
 	state := tfsdk.State{Schema: sr.Schema}
 	if d := state.Set(ctx, &st); d.HasError() {
@@ -892,4 +893,96 @@ func TestResource_stateFromAttributeFormLoads(t *testing.T) {
 	if !attrs["schema"].IsNull() {
 		t.Errorf("schema = %v, want null", attrs["schema"])
 	}
+}
+
+// refreshConfig is resourceConfig with the given filePath and attributes.
+func refreshConfig(filePath, schemaHandling, attrs string) string {
+	return strings.Replace(resourceConfig(schemaHandling, attrs), `"/data/accounts.csv"`, fmt.Sprintf("%q", filePath), 1)
+}
+
+// TestResource_refreshSchemaWired: with refresh_schema = "on_connector_change"
+// a change of a connector property and of schema_handling is sent as the
+// connector change, the raw schema drop, the connection test and the rest.
+func TestResource_refreshSchemaWired(t *testing.T) {
+	s := newTestStub(t)
+	const attr = `  refresh_schema = "on_connector_change"`
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: stubProviderFactories(t, s),
+		Steps: []resource.TestStep{
+			{Config: refreshConfig("/data/accounts.csv", loginOnly, attr)},
+			{
+				Config: refreshConfig("/data/accounts-dept.csv", loginAndFullName, attr),
+				Check: checkStub(func() error {
+					var got []string
+					for _, r := range s.Requests() {
+						if r.Method == "PATCH" || (r.Method == "POST" && strings.HasSuffix(r.Path, "/test")) {
+							got = append(got, r.Method+" "+strings.Join(r.Query["options"], ","))
+						}
+					}
+					want := []string{"PATCH reevaluateSearchFilters", "PATCH raw", "POST ", "PATCH reevaluateSearchFilters"}
+					if !reflect.DeepEqual(got, want) {
+						return fmt.Errorf("requests = %q, want %q", got, want)
+					}
+					return nil
+				}),
+			},
+			refreshIsClean(),
+		},
+	})
+}
+
+// TestResource_refreshSchemaUnsetSinglePatch: without the attribute the same
+// change is one PATCH and no connection test.
+func TestResource_refreshSchemaUnsetSinglePatch(t *testing.T) {
+	s := newTestStub(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: stubProviderFactories(t, s),
+		Steps: []resource.TestStep{
+			{Config: refreshConfig("/data/accounts.csv", loginOnly, "")},
+			{
+				Config: refreshConfig("/data/accounts-dept.csv", loginAndFullName, ""),
+				Check: checkStub(func() error {
+					var patches, tests int
+					for _, r := range s.Requests() {
+						switch {
+						case r.Method == "PATCH":
+							patches++
+						case r.Method == "POST" && strings.HasSuffix(r.Path, "/test"):
+							tests++
+						}
+					}
+					if patches != 1 || tests != 0 {
+						return fmt.Errorf("%d PATCHes and %d tests, want 1 and 0", patches, tests)
+					}
+					return nil
+				}),
+			},
+		},
+	})
+}
+
+func TestResource_refreshSchemaWithStaticDefinitionFails(t *testing.T) {
+	planFails(t, resourceConfig(loginOnly, `  refresh_schema = "on_connector_change"
+  schema {
+    definition = "<xsd:schema/>"
+  }`), `refresh_schema conflicts with schema.definition`)
+}
+
+func TestResource_refreshSchemaInvalidValueFails(t *testing.T) {
+	planFails(t, resourceConfig(loginOnly, `  refresh_schema = "always"`), `(?s)value must be one of`)
+}
+
+func TestResource_refreshSchemaNeverWithStaticDefinitionPlans(t *testing.T) {
+	s := newTestStub(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: stubProviderFactories(t, s),
+		Steps: []resource.TestStep{{
+			Config: resourceConfig(loginOnly, `  refresh_schema = "never"
+  schema {
+    definition = "<xsd:schema/>"
+  }`),
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: true,
+		}},
+	})
 }
