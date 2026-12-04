@@ -458,7 +458,11 @@ func NewResourceResource() resource.Resource {
 						"and attributes the new configuration brings, in the same apply. A connection test that does not " +
 						"pass fails the apply with its result, and the other changes are not sent. Use it for a connector " +
 						"whose schema follows its configuration. It cannot be combined with a static schema.definition, " +
-						"which the refresh would delete.",
+						"which the refresh would delete. The identity the provider authenticates as needs modify and test " +
+						"(http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#test) on the resource, " +
+						"and does not need rawOperation: the schema is cleared without the raw option (and, when midPoint " +
+						"refuses that, retried raw only when the update options include raw). The test is what fetches the new schema: the provider reads " +
+						"resources with noFetch, and nothing else fetches it before the other changes are sent.",
 					Optional:   true,
 					Validators: []validator.String{stringvalidator.OneOf(refreshSchemaNever, refreshSchemaOnConnectorChange)},
 				},

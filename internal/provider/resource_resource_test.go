@@ -911,7 +911,7 @@ func refreshConfig(filePath, schemaHandling, attrs string) string {
 
 // TestResource_refreshSchemaWired: with refresh_schema = "on_connector_change"
 // a change of a connector property and of schema_handling is sent as the
-// connector change, the raw schema drop, the connection test and the rest.
+// connector change, the schema drop (no options), the connection test and the rest.
 func TestResource_refreshSchemaWired(t *testing.T) {
 	s := newTestStub(t)
 	const attr = `  refresh_schema = "on_connector_change"`
@@ -928,7 +928,7 @@ func TestResource_refreshSchemaWired(t *testing.T) {
 							got = append(got, r.Method+" "+strings.Join(r.Query["options"], ","))
 						}
 					}
-					want := []string{"PATCH reevaluateSearchFilters", "PATCH raw", "POST ", "PATCH reevaluateSearchFilters"}
+					want := []string{"PATCH reevaluateSearchFilters", "PATCH ", "POST ", "PATCH reevaluateSearchFilters"}
 					if !reflect.DeepEqual(got, want) {
 						return fmt.Errorf("requests = %q, want %q", got, want)
 					}
@@ -1019,8 +1019,8 @@ func TestResource_refreshSchemaOnAdoption(t *testing.T) {
 						got = append(got, r.Method+" "+strings.Join(r.Query["options"], ","))
 					}
 				}
-				if len(got) < 3 || got[1] != "PATCH raw" || got[2] != "POST " {
-					return fmt.Errorf("requests = %q, want the connector PATCH, the raw schema drop and the test first", got)
+				if len(got) < 3 || got[1] != "PATCH " || got[2] != "POST " {
+					return fmt.Errorf("requests = %q, want the connector PATCH, the schema drop (no options) and the test first", got)
 				}
 				return nil
 			}),

@@ -1,5 +1,30 @@
 # Upgrading
 
+## To v0.4.2
+
+v0.4.2 breaks nothing. It makes `refresh_schema = "on_connector_change"` work
+for an identity without the `rawOperation` authorization.
+
+### Refreshing the resource schema without the raw option
+
+v0.4.1 cleared the cached `schema/definition` with a raw write, which midPoint
+refuses for an identity without `rawOperation` ("not authorized for operation
+...#rawOperation"). v0.4.2 clears it without options. Only when that is refused
+and the update options include `raw` is the clear retried raw.
+
+The identity the provider authenticates as needs, on the resources it manages:
+
+- `http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#modify`
+  for the changes and the clear;
+- `http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#test`
+  for the connection test, which fetches the new schema.
+
+A connection test refused with HTTP 403 now names the `#test` authorization in
+the error. The test stays necessary: the provider reads resources with
+`noFetch`, and on midPoint 4.9, 4.10 and 4.11 nothing fetches the cleared
+schema before the other changes are sent unless something else (the GUI, a
+task, a read without `noFetch`) happens to use the resource in between.
+
 ## To v0.4.1
 
 v0.4.1 breaks nothing. It fixes how a changed connector property is sent and
