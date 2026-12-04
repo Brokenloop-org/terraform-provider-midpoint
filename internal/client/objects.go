@@ -224,6 +224,61 @@ func (c *Client) ServerVersion(ctx context.Context) (string, error) {
 	return version, nil
 }
 
+// TestResult is the outcome of a resource connection test.
+type TestResult struct {
+	// Status is the OperationResult status, e.g. success, warning,
+	// partial_error, fatal_error.
+	Status string
+	// Message is the result's message or, when it has none, the first
+	// message of its partial results (depth first); "" when there is none.
+	Message string
+}
+
+// Passed reports whether the test succeeded: a status of success or warning.
+func (r TestResult) Passed() bool {
+	return r.Status == "success" || r.Status == "warning"
+}
+
+// TestResource runs the connection test of resource oid. midPoint fetches
+// the resource schema when it has none cached. A failed test is a result
+// that has not Passed, not an error: midPoint answers it with HTTP 200.
+func (c *Client) TestResource(ctx context.Context, oid string) (TestResult, error) {
+	_, body, err := c.do(ctx, http.MethodPost, objectPath("resources", oid)+"/test", nil, nil)
+	if err != nil {
+		return TestResult{}, err
+	}
+	var doc map[string]any
+	if err := decode(body, &doc); err != nil {
+		return TestResult{}, fmt.Errorf("decoding the connection test result: %w", err)
+	}
+	result, _ := doc["object"].(map[string]any)
+	if result == nil {
+		result = doc
+	}
+	status, _ := result["status"].(string)
+	if status == "" {
+		return TestResult{}, errors.New("the connection test result has no status")
+	}
+	return TestResult{Status: status, Message: firstMessage(result)}, nil
+}
+
+// firstMessage returns the message of the OperationResult r or, when it has
+// none, the first message of its partial results, depth first.
+func firstMessage(r map[string]any) string {
+	if m, _ := r["message"].(string); m != "" {
+		return m
+	}
+	partials, _ := r["partialResults"].([]any)
+	for _, p := range partials {
+		if pm, ok := p.(map[string]any); ok {
+			if m := firstMessage(pm); m != "" {
+				return m
+			}
+		}
+	}
+	return ""
+}
+
 // Wrap returns obj's body under its singular type key, e.g. {"role": body}.
 func Wrap(obj Object) map[string]any {
 	return map[string]any{SingularOf(obj.Type): obj.Body}

@@ -803,3 +803,26 @@ func TestStubPatch_qualifiedPath(t *testing.T) {
 		t.Error("stored the prefixed name")
 	}
 }
+
+func TestStubTestResource(t *testing.T) {
+	s, c := newStub(t)
+	oid := s.Put("resources", map[string]any{"name": "r"})
+	got, err := c.TestResource(context.Background(), oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "success" {
+		t.Errorf("default status = %q, want success", got.Status)
+	}
+	s.SetTestResult("fatal_error", "boom")
+	got, err = c.TestResource(context.Background(), oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "fatal_error" || got.Message != "boom" {
+		t.Errorf("result = %+v, want fatal_error boom", got)
+	}
+	if _, err := c.TestResource(context.Background(), "00000000-0000-0000-0000-00000000dead"); !errors.Is(err, client.ErrNotFound) {
+		t.Errorf("unknown oid: err = %v, want ErrNotFound", err)
+	}
+}

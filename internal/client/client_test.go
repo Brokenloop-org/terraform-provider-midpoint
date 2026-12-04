@@ -705,3 +705,66 @@ func TestNew_TLS(t *testing.T) {
 		})
 	}
 }
+
+const testResourceOID = "33333333-3333-3333-3333-333333333333"
+
+func TestTestResource_success(t *testing.T) {
+	c, seen := stub(t, reply{Status: http.StatusOK, Body: `{"@ns":"http://prism.evolveum.com/xml/ns/public/types-3",
+		"object":{"@type":"c:OperationResultType","operation":"test","status":"success"}}`})
+	got, err := c.TestResource(context.Background(), testResourceOID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "success" || !got.Passed() {
+		t.Errorf("result = %+v, want a passed success", got)
+	}
+	req := only(t, seen)
+	if req.Method != http.MethodPost || req.Path != "/midpoint/ws/rest/resources/"+testResourceOID+"/test" {
+		t.Errorf("request = %s %s", req.Method, req.Path)
+	}
+}
+
+func TestTestResource_warningPasses(t *testing.T) {
+	c, _ := stub(t, reply{Status: http.StatusOK, Body: `{"object":{"status":"warning","message":"slow"}}`})
+	got, err := c.TestResource(context.Background(), testResourceOID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Passed() {
+		t.Errorf("result = %+v, want passed", got)
+	}
+}
+
+// TestTestResource_failureIsResultNotError: midPoint answers a failed test
+// with HTTP 200 and the failure in the result.
+func TestTestResource_failureIsResultNotError(t *testing.T) {
+	const msg = "Configuration error: File '/nope/x.csv' doesn't exists"
+	c, _ := stub(t, reply{Status: http.StatusOK, Body: `{"object":{"status":"fatal_error","message":"` + msg + `",
+		"partialResults":[{"status":"fatal_error","message":"inner"}]}}`})
+	got, err := c.TestResource(context.Background(), testResourceOID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Passed() || got.Status != "fatal_error" || got.Message != msg {
+		t.Errorf("result = %+v, want a failed fatal_error with the top message", got)
+	}
+}
+
+func TestTestResource_messageFromPartialResults(t *testing.T) {
+	c, _ := stub(t, reply{Status: http.StatusOK, Body: `{"object":{"status":"partial_error",
+		"partialResults":[{"status":"success"},{"status":"partial_error","partialResults":[{"status":"fatal_error","message":"inner"}]}]}}`})
+	got, err := c.TestResource(context.Background(), testResourceOID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Passed() || got.Message != "inner" {
+		t.Errorf("result = %+v, want failed with message inner", got)
+	}
+}
+
+func TestTestResource_notFound(t *testing.T) {
+	c, _ := stub(t, reply{Status: http.StatusNotFound, Body: `{"status":"fatal_error","message":"not found"}`})
+	if _, err := c.TestResource(context.Background(), testResourceOID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("err = %v, want ErrNotFound", err)
+	}
+}
