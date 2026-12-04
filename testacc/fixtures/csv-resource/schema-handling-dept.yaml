@@ -1,0 +1,21 @@
+# schema-handling.yaml plus ri:dept, a column only accounts-dept.csv has:
+# the resource schema holds it only after midPoint fetched the schema of the
+# connector configured with that file.
+objectType:
+  - kind: account
+    intent: default
+    default: true
+    objectClass: ri:AccountObjectClass
+    attribute:
+      - ref: ri:login
+        inbound:
+          - name: login-to-name
+            target:
+              path: name
+      - ref: ri:fullName
+        inbound:
+          - name: fullname-to-fullname
+            target:
+              path: fullName
+      - ref: ri:dept
+        displayName: Department
