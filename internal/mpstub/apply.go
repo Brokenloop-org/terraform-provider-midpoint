@@ -98,7 +98,7 @@ func idString(v any) string {
 // item path whose steps may address a container value by id ("item[id]"),
 // at any depth.
 func applyDelta(obj map[string]any, mod, path string, value any) error {
-	steps := strings.Split(path, "/")
+	steps := strings.Split(unqualified(path), "/")
 	parent := obj
 	for _, step := range steps[:len(steps)-1] {
 		name, id, err := parseSegment(step)
@@ -156,6 +156,35 @@ func applyDelta(obj map[string]any, mod, path string, value any) error {
 		return fmt.Errorf("unknown modification type %q", mod)
 	}
 	return nil
+}
+
+// unqualified returns path without its namespace declarations ("declare
+// namespace p='...'; ...") and without the declared prefixes of its segments:
+// the stub stores items by local name. A prefix the path does not declare is
+// kept as part of the name.
+func unqualified(path string) string {
+	declared := map[string]bool{}
+	for {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(path), "declare namespace ")
+		if !ok {
+			break
+		}
+		i := strings.Index(rest, ";")
+		if i < 0 {
+			break
+		}
+		if prefix, _, ok := strings.Cut(rest[:i], "="); ok {
+			declared[strings.TrimSpace(prefix)] = true
+		}
+		path = rest[i+1:]
+	}
+	steps := strings.Split(strings.TrimSpace(path), "/")
+	for i, step := range steps {
+		if prefix, local, ok := strings.Cut(step, ":"); ok && declared[prefix] {
+			steps[i] = local
+		}
+	}
+	return strings.Join(steps, "/")
 }
 
 // isMultiValued reports whether the stored item holds the values of a

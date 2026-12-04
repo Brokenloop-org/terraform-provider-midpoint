@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
@@ -725,6 +726,13 @@ func TestResource_capabilitiesAndGenerationConstraintsAreNarrow(t *testing.T) {
 // with connector_configuration cc and returns its diagnostics.
 func validateResourceConfig(t *testing.T, cc any) diag.Diagnostics {
 	t.Helper()
+	return validateResourceConfigWith(t, cc, func(*resourceState) {})
+}
+
+// validateResourceConfigWith is validateResourceConfig with the model changed
+// by edit before validation.
+func validateResourceConfigWith(t *testing.T, cc any, edit func(*resourceState)) diag.Diagnostics {
+	t.Helper()
 	ctx := context.Background()
 	r := NewResourceResource()
 	var sr fwresource.SchemaResponse
@@ -748,7 +756,9 @@ func validateResourceConfig(t *testing.T, cc any) diag.Diagnostics {
 		Connector: connector, ConnectorOID: types.StringNull(), ConnectorConfiguration: dyn,
 		SchemaHandling: types.DynamicNull(), Synchronization: types.DynamicNull(), Capabilities: types.DynamicNull(),
 		Schema: types.ObjectNull(resourceSchemaAttrTypes), Extra: types.DynamicNull(),
+		RefreshSchema: types.StringNull(),
 	}
+	edit(&st)
 	state := tfsdk.State{Schema: sr.Schema}
 	if d := state.Set(ctx, &st); d.HasError() {
 		t.Fatal(d)
@@ -891,5 +901,150 @@ func TestResource_stateFromAttributeFormLoads(t *testing.T) {
 	}
 	if !attrs["schema"].IsNull() {
 		t.Errorf("schema = %v, want null", attrs["schema"])
+	}
+}
+
+// refreshConfig is resourceConfig with the given filePath and attributes.
+func refreshConfig(filePath, schemaHandling, attrs string) string {
+	return strings.Replace(resourceConfig(schemaHandling, attrs), `"/data/accounts.csv"`, fmt.Sprintf("%q", filePath), 1)
+}
+
+// TestResource_refreshSchemaWired: with refresh_schema = "on_connector_change"
+// a change of a connector property and of schema_handling is sent as the
+// connector change, the raw schema drop, the connection test and the rest.
+func TestResource_refreshSchemaWired(t *testing.T) {
+	s := newTestStub(t)
+	const attr = `  refresh_schema = "on_connector_change"`
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: stubProviderFactories(t, s),
+		Steps: []resource.TestStep{
+			{Config: refreshConfig("/data/accounts.csv", loginOnly, attr)},
+			{
+				Config: refreshConfig("/data/accounts-dept.csv", loginAndFullName, attr),
+				Check: checkStub(func() error {
+					var got []string
+					for _, r := range s.Requests() {
+						if r.Method == "PATCH" || (r.Method == "POST" && strings.HasSuffix(r.Path, "/test")) {
+							got = append(got, r.Method+" "+strings.Join(r.Query["options"], ","))
+						}
+					}
+					want := []string{"PATCH reevaluateSearchFilters", "PATCH raw", "POST ", "PATCH reevaluateSearchFilters"}
+					if !reflect.DeepEqual(got, want) {
+						return fmt.Errorf("requests = %q, want %q", got, want)
+					}
+					return nil
+				}),
+			},
+			refreshIsClean(),
+		},
+	})
+}
+
+// TestResource_refreshSchemaUnsetSinglePatch: without the attribute the same
+// change is one PATCH and no connection test.
+func TestResource_refreshSchemaUnsetSinglePatch(t *testing.T) {
+	s := newTestStub(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: stubProviderFactories(t, s),
+		Steps: []resource.TestStep{
+			{Config: refreshConfig("/data/accounts.csv", loginOnly, "")},
+			{
+				Config: refreshConfig("/data/accounts-dept.csv", loginAndFullName, ""),
+				Check: checkStub(func() error {
+					var patches, tests int
+					for _, r := range s.Requests() {
+						switch {
+						case r.Method == "PATCH":
+							patches++
+						case r.Method == "POST" && strings.HasSuffix(r.Path, "/test"):
+							tests++
+						}
+					}
+					if patches != 1 || tests != 0 {
+						return fmt.Errorf("%d PATCHes and %d tests, want 1 and 0", patches, tests)
+					}
+					return nil
+				}),
+			},
+		},
+	})
+}
+
+func TestResource_refreshSchemaWithStaticDefinitionFails(t *testing.T) {
+	planFails(t, resourceConfig(loginOnly, `  refresh_schema = "on_connector_change"
+  schema {
+    definition = "<xsd:schema/>"
+  }`), `refresh_schema conflicts with schema.definition`)
+}
+
+func TestResource_refreshSchemaInvalidValueFails(t *testing.T) {
+	planFails(t, resourceConfig(loginOnly, `  refresh_schema = "always"`), `(?s)value must be one of`)
+}
+
+func TestResource_refreshSchemaNeverWithStaticDefinitionPlans(t *testing.T) {
+	s := newTestStub(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: stubProviderFactories(t, s),
+		Steps: []resource.TestStep{{
+			Config: resourceConfig(loginOnly, `  refresh_schema = "never"
+  schema {
+    definition = "<xsd:schema/>"
+  }`),
+			PlanOnly:           true,
+			ExpectNonEmptyPlan: true,
+		}},
+	})
+}
+
+// TestResource_refreshSchemaOnAdoption: an adoption applies the configuration
+// as an update, so refresh_schema applies to it too.
+func TestResource_refreshSchemaOnAdoption(t *testing.T) {
+	s := newTestStub(t)
+	s.Put("resources", map[string]any{
+		"oid": stubResourceOID, "name": "csv",
+		"connectorConfiguration": map[string]any{"configurationProperties": map[string]any{
+			"@ns": "urn:csv", "filePath": "/data/accounts.csv"}},
+	})
+	attrs := `  refresh_schema = "on_connector_change"
+  adopt_existing = true
+  force_destroy  = true`
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: stubProviderFactories(t, s),
+		Steps: []resource.TestStep{{
+			Config: refreshConfig("/data/accounts-dept.csv", loginOnly, attrs),
+			Check: checkStub(func() error {
+				var got []string
+				for _, r := range s.Requests() {
+					if r.Method == "PATCH" || (r.Method == "POST" && strings.HasSuffix(r.Path, "/test")) {
+						got = append(got, r.Method+" "+strings.Join(r.Query["options"], ","))
+					}
+				}
+				if len(got) < 3 || got[1] != "PATCH raw" || got[2] != "POST " {
+					return fmt.Errorf("requests = %q, want the connector PATCH, the raw schema drop and the test first", got)
+				}
+				return nil
+			}),
+		}},
+	})
+}
+
+// TestResource_refreshSchemaWithUnknownDefinitionValidates: a definition not
+// known at validation (computed from another resource) is not refused; only
+// a configured one is.
+func TestResource_refreshSchemaWithUnknownDefinitionValidates(t *testing.T) {
+	cc := map[string]any{"configurationProperties": map[string]any{"@ns": "urn:csv", "filePath": "/data/a.csv"}}
+	withDefinition := func(def types.String) func(*resourceState) {
+		return func(st *resourceState) {
+			st.RefreshSchema = types.StringValue(refreshSchemaOnConnectorChange)
+			st.Schema = types.ObjectValueMust(resourceSchemaAttrTypes, map[string]attr.Value{
+				"generation_constraints": types.DynamicNull(), "definition": def,
+			})
+		}
+	}
+	if diags := validateResourceConfigWith(t, cc, withDefinition(types.StringUnknown())); diags.HasError() {
+		t.Errorf("unknown definition: %v, want no error", diags)
+	}
+	if diags := validateResourceConfigWith(t, cc, withDefinition(types.StringValue("<xsd:schema/>"))); !diags.HasError() {
+		t.Error("known definition: no error, want refresh_schema refused")
 	}
 }

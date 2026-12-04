@@ -86,6 +86,8 @@ type Server struct {
 	partial      func(Recorded) string
 	failAfter    func(Recorded) int
 	nodeVersion  string
+	testStatus   string
+	testMessage  string
 }
 
 // New starts a stub. Point a client.Config.URL at URL() and Close it when
@@ -319,6 +321,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.get(w, seg[0], seg[1])
 	case r.Method == http.MethodPost && len(seg) == 1:
 		s.create(w, r, seg[0], body)
+	case r.Method == http.MethodPost && len(seg) == 3 && seg[0] == "resources" && seg[2] == "test":
+		s.testResource(w, seg[1])
 	case r.Method == http.MethodPost && len(seg) == 2 && seg[1] == "search":
 		s.search(w, seg[0], body)
 	case r.Method == http.MethodPatch && len(seg) == 2:
@@ -328,6 +332,33 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusMethodNotAllowed, fmt.Sprintf("stub does not support %s %s", r.Method, rel))
 	}
+}
+
+// SetTestResult sets the status and message of every later resource
+// connection test (POST /resources/{oid}/test). The default is success.
+func (s *Server) SetTestResult(status, message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.testStatus, s.testMessage = status, message
+}
+
+// testResource answers a connection test like midPoint: HTTP 200 with the
+// OperationResult under "object", whatever its status.
+func (s *Server) testResource(w http.ResponseWriter, oid string) {
+	if _, ok := s.objects[key{"resources", oid}]; !ok {
+		writeNotFound(w, "resources", oid)
+		return
+	}
+	status := s.testStatus
+	if status == "" {
+		status = "success"
+	}
+	result := map[string]any{"@type": "c:OperationResultType",
+		"operation": "com.evolveum.midpoint.schema.constants.TestResourceOpNames.test", "status": status}
+	if s.testMessage != "" {
+		result["message"] = s.testMessage
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"@ns": typesNS, "object": result})
 }
 
 func (s *Server) get(w http.ResponseWriter, typ, oid string) {

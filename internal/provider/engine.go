@@ -89,6 +89,10 @@ type engine struct {
 	// the assignments it claims take part in comparisons and writes. nil is
 	// the strict two-way compare.
 	ownership *assignmentOwnership
+	// refreshSchema makes an update of a resource that changes its connector
+	// or connector configuration refresh midPoint's cached resource schema
+	// before the other changes are sent (see update).
+	refreshSchema bool
 }
 
 // assignmentOwnership says which assignments of an object Terraform owns.
@@ -379,6 +383,9 @@ func (e *engine) reconcile(_ context.Context, desired, actual map[string]any) (e
 // assignments, and keepModeDeltas rewrites the deltas before anything else
 // (PrepareDeltas included) touches them; a delta it refuses fails the update
 // with nothing sent.
+//
+// With refreshSchema set and connector deltas among them (isConnectorDelta),
+// the update runs refreshUpdate instead of the single PATCH.
 func (e *engine) update(ctx context.Context, oid string, desired map[string]any, options []string) diag.Diagnostics {
 	actual, found, diags := e.read(ctx, oid)
 	if diags.HasError() {
@@ -410,6 +417,21 @@ func (e *engine) update(ctx context.Context, oid string, desired map[string]any,
 	if delta.NeedsFilterReevaluation(deltas) {
 		opts = withOption(opts, optionReevaluateSearchFilters)
 	}
+	if e.refreshSchema {
+		if connector, rest := splitConnectorDeltas(deltas); len(connector) > 0 {
+			diags.Append(e.refreshUpdate(ctx, oid, desired, connector, rest, opts)...)
+			return diags
+		}
+	}
+	diags.Append(e.modify(ctx, oid, desired, deltas, opts, e.partialWarning)...)
+	return diags
+}
+
+// modify sends deltas (computed against desired) in one PATCH with opts,
+// after PrepareDeltas. With partialWarning a partial error is a warning,
+// otherwise every error is an error.
+func (e *engine) modify(ctx context.Context, oid string, desired map[string]any, deltas []client.ItemDelta, opts []string, partialWarning bool) diag.Diagnostics {
+	var diags diag.Diagnostics
 	if e.spec.PrepareDeltas != nil {
 		deltas = e.spec.PrepareDeltas(desired, deltas)
 	}
@@ -419,7 +441,7 @@ func (e *engine) update(ctx context.Context, oid string, desired map[string]any,
 	}
 	tflog.Debug(ctx, "modifying midPoint object", map[string]any{"type": e.spec.RestType, "oid": oid, "deltas": paths, "options": opts})
 	if err := e.c.Modify(ctx, e.spec.RestType, oid, deltas, opts); err != nil {
-		if e.partialWarning && client.IsPartialError(err) {
+		if partialWarning && client.IsPartialError(err) {
 			diags.AddWarning("Object updated with a partial error",
 				fmt.Sprintf("updating %s: part of the operation failed: %s. midPoint has to complete what failed, for example by a reconciliation.", e.ref(oid), err))
 			return diags
@@ -427,6 +449,68 @@ func (e *engine) update(ctx context.Context, oid string, desired map[string]any,
 		diags.AddError("Cannot update object", fmt.Sprintf("updating %s: %s", e.ref(oid), err))
 	}
 	return diags
+}
+
+// refreshUpdate updates a resource whose connector or connector
+// configuration changes, so that the other changes (schema handling, say)
+// can use what the new configuration brings to the resource schema:
+//
+//  1. the connector deltas, with opts;
+//  2. a raw replace of schema/definition with no value, which drops the
+//     schema midPoint cached from the connector;
+//  3. the connection test, which makes midPoint fetch the schema again;
+//  4. the rest of the deltas, if any, with opts, sent like a single PATCH.
+//
+// Any error, a partial one included, or a test that has not passed fails the
+// update and sends nothing more.
+func (e *engine) refreshUpdate(ctx context.Context, oid string, desired map[string]any, connector, rest []client.ItemDelta, opts []string) diag.Diagnostics {
+	diags := e.modify(ctx, oid, desired, connector, opts, false)
+	if diags.HasError() {
+		return diags
+	}
+	drop := []client.ItemDelta{{ModificationType: "replace", Path: "schema/definition"}}
+	tflog.Debug(ctx, "dropping the cached resource schema", map[string]any{"oid": oid})
+	if err := e.c.Modify(ctx, e.spec.RestType, oid, drop, []string{"raw"}); err != nil {
+		diags.AddError("Cannot refresh the resource schema",
+			fmt.Sprintf("updating %s: the connector changes were sent, but clearing the cached schema (schema/definition) failed: %s", e.ref(oid), err))
+		return diags
+	}
+	result, err := e.c.TestResource(ctx, oid)
+	if err != nil {
+		diags.AddError("Resource connection test failed",
+			fmt.Sprintf("updating %s: the connector changes were sent and the cached schema cleared, but the connection test could not run: %s. The other changes were not sent.", e.ref(oid), err))
+		return diags
+	}
+	if !result.Passed() {
+		diags.AddError("Resource connection test failed",
+			fmt.Sprintf("updating %s: the connector changes were sent and the cached schema cleared, but the connection test ended with %s: %s. The other changes were not sent.", e.ref(oid), result.Status, result.Message))
+		return diags
+	}
+	if len(rest) > 0 {
+		diags.Append(e.modify(ctx, oid, desired, rest, opts, e.partialWarning)...)
+	}
+	return diags
+}
+
+// isConnectorDelta reports whether a computed delta path changes the
+// connector (connectorRef) or its configuration (connectorConfiguration and
+// below); container ids are ignored.
+func isConnectorDelta(path string) bool {
+	p := stripContainerIDs(path)
+	return p == "connectorRef" || p == connectorConfigurationItem || strings.HasPrefix(p, connectorConfigurationItem+"/")
+}
+
+// splitConnectorDeltas partitions deltas into the connector deltas and the
+// rest, each in its original order.
+func splitConnectorDeltas(deltas []client.ItemDelta) (connector, rest []client.ItemDelta) {
+	for _, d := range deltas {
+		if isConnectorDelta(d.Path) {
+			connector = append(connector, d)
+		} else {
+			rest = append(rest, d)
+		}
+	}
+	return connector, rest
 }
 
 // noDeltaError reports a difference between desired and actual that no item

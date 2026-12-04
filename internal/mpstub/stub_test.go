@@ -782,3 +782,62 @@ func TestStub_unwrapsTypedValues(t *testing.T) {
 		"bindPassword": map[string]any{"@ns": "urn:t", "externalData": map[string]any{"provider": "env", "key": "K"}},
 	}})
 }
+
+// TestStubPatch_qualifiedPath: a path with a namespace declaration and a
+// prefixed segment addresses the same item as the plain path.
+func TestStubPatch_qualifiedPath(t *testing.T) {
+	s, c := newStub(t)
+	oid := s.Put("resources", map[string]any{"name": "r",
+		"connectorConfiguration": map[string]any{"configurationProperties": map[string]any{"@ns": "urn:c", "host": "h"}}})
+	deltas := []client.ItemDelta{{ModificationType: "replace",
+		Path:  "declare namespace cp='urn:c'; connectorConfiguration/configurationProperties/cp:host",
+		Value: map[string]any{"@type": "xsd:string", "@value": "h2"}}}
+	if err := c.Modify(context.Background(), "resources", oid, deltas, nil); err != nil {
+		t.Fatal(err)
+	}
+	cp := s.Get("resources", oid)["connectorConfiguration"].(map[string]any)["configurationProperties"].(map[string]any)
+	if cp["host"] != "h2" {
+		t.Errorf("host = %#v, want h2", cp["host"])
+	}
+	if _, ok := cp["cp:host"]; ok {
+		t.Error("stored the prefixed name")
+	}
+}
+
+func TestStubTestResource(t *testing.T) {
+	s, c := newStub(t)
+	oid := s.Put("resources", map[string]any{"name": "r"})
+	got, err := c.TestResource(context.Background(), oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "success" {
+		t.Errorf("default status = %q, want success", got.Status)
+	}
+	s.SetTestResult("fatal_error", "boom")
+	got, err = c.TestResource(context.Background(), oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "fatal_error" || got.Message != "boom" {
+		t.Errorf("result = %+v, want fatal_error boom", got)
+	}
+	if _, err := c.TestResource(context.Background(), "00000000-0000-0000-0000-00000000dead"); !errors.Is(err, client.ErrNotFound) {
+		t.Errorf("unknown oid: err = %v, want ErrNotFound", err)
+	}
+}
+
+// TestStubPatch_undeclaredPrefixKept: only prefixes the path declares are
+// removed; an item name with an undeclared prefix is stored as written.
+func TestStubPatch_undeclaredPrefixKept(t *testing.T) {
+	s, c := newStub(t)
+	oid := s.Put("roles", map[string]any{"name": "r"})
+	deltas := []client.ItemDelta{{ModificationType: "replace", Path: "extension/ext:costCenter", Value: "cc"}}
+	if err := c.Modify(context.Background(), "roles", oid, deltas, nil); err != nil {
+		t.Fatal(err)
+	}
+	ext, _ := s.Get("roles", oid)["extension"].(map[string]any)
+	if ext["ext:costCenter"] != "cc" {
+		t.Errorf("extension = %#v, want ext:costCenter stored as written", ext)
+	}
+}

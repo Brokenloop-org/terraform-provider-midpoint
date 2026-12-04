@@ -78,6 +78,9 @@ type typedResource[S any] struct {
 	// writes only those (engine.ownership). A nil hook or a nil result is
 	// the strict two-way compare.
 	ownership func(ctx context.Context, op ownershipOp, plan, prior *S) (*assignmentOwnership, diag.Diagnostics)
+	// configureEngine sets per-resource engine settings from s, the plan,
+	// before an update (or the update of an adoption) is sent; nil for none.
+	configureEngine func(s *S, eng *engine)
 	// planUpdate runs in ModifyPlan on the plan of an update; nil for none.
 	planUpdate func(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse)
 
@@ -341,6 +344,9 @@ func (r *typedResource[S]) Create(ctx context.Context, req resource.CreateReques
 	if adopted {
 		// A failed update leaves an adopted object out of state (see
 		// midpoint_object).
+		if r.configureEngine != nil {
+			r.configureEngine(&s, eng)
+		}
 		resp.Diagnostics.Append(eng.update(ctx, oid, desired, st.Options)...)
 		if resp.Diagnostics.HasError() {
 			return
@@ -393,6 +399,9 @@ func (r *typedResource[S]) Update(ctx context.Context, req resource.UpdateReques
 	eng := r.observingEngine(&s)
 	if resp.Diagnostics.Append(r.own(ctx, eng, opUpdate, bm, &prior)...); resp.Diagnostics.HasError() {
 		return
+	}
+	if r.configureEngine != nil {
+		r.configureEngine(&s, eng)
 	}
 	resp.Diagnostics.Append(eng.update(ctx, oid.ValueString(), desired, st.Options)...)
 	if resp.Diagnostics.HasError() {
