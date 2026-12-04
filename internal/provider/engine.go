@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -456,9 +457,12 @@ func (e *engine) modify(ctx context.Context, oid string, desired map[string]any,
 // can use what the new configuration brings to the resource schema:
 //
 //  1. the connector deltas, with opts;
-//  2. a raw replace of schema/definition with no value, which drops the
-//     schema midPoint cached from the connector;
-//  3. the connection test, which makes midPoint fetch the schema again;
+//  2. a replace of schema/definition with no value and no options, which
+//     drops the schema midPoint cached from the connector. It needs no
+//     rawOperation authorization; only when it fails and opts hold "raw" is
+//     it retried raw;
+//  3. the connection test, which makes midPoint fetch the schema again
+//     (it needs authorizationTest on the resource; a 403 names it);
 //  4. the rest of the deltas, if any, with opts, sent like a single PATCH.
 //
 // Any error, a partial one included, or a test that has not passed fails the
@@ -470,15 +474,29 @@ func (e *engine) refreshUpdate(ctx context.Context, oid string, desired map[stri
 	}
 	drop := []client.ItemDelta{{ModificationType: "replace", Path: "schema/definition"}}
 	tflog.Debug(ctx, "dropping the cached resource schema", map[string]any{"oid": oid})
-	if err := e.c.Modify(ctx, e.spec.RestType, oid, drop, []string{"raw"}); err != nil {
+	err := e.c.Modify(ctx, e.spec.RestType, oid, drop, nil)
+	// A partial error is not a refusal: the clear went through, and the
+	// partial error fails the update like any other.
+	cause := ""
+	if err != nil && !client.IsPartialError(err) && slices.Contains(opts, "raw") {
+		tflog.Debug(ctx, "dropping the cached resource schema failed, retrying it raw", map[string]any{"oid": oid, "error": err.Error()})
+		cause = fmt.Sprintf(" (without raw: %s)", sentence(err))
+		err = e.c.Modify(ctx, e.spec.RestType, oid, drop, []string{"raw"})
+	}
+	if err != nil {
 		diags.AddError("Cannot refresh the resource schema",
-			fmt.Sprintf("updating %s: the connector changes were sent, but clearing the cached schema (schema/definition) failed: %s", e.ref(oid), err))
+			fmt.Sprintf("updating %s: the connector changes were sent, but clearing the cached schema (schema/definition) failed: %s%s", e.ref(oid), sentence(err), cause))
 		return diags
 	}
 	result, err := e.c.TestResource(ctx, oid)
 	if err != nil {
+		hint := ""
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden {
+			hint = fmt.Sprintf(" The identity the provider authenticates as needs the authorization %s on the resource.", authorizationTest)
+		}
 		diags.AddError("Resource connection test failed",
-			fmt.Sprintf("updating %s: the connector changes were sent and the cached schema cleared, but the connection test could not run: %s. The other changes were not sent.", e.ref(oid), err))
+			fmt.Sprintf("updating %s: the connector changes were sent and the cached schema cleared, but the connection test could not run: %s.%s The other changes were not sent.", e.ref(oid), sentence(err), hint))
 		return diags
 	}
 	if !result.Passed() {
@@ -491,6 +509,16 @@ func (e *engine) refreshUpdate(ctx context.Context, oid string, desired map[stri
 	}
 	return diags
 }
+
+// sentence returns err's text without a trailing period or space, for
+// messages that put it inside a sentence of their own.
+func sentence(err error) string {
+	return strings.TrimRight(err.Error(), ". ")
+}
+
+// authorizationTest is the midPoint authorization the connection test of a
+// resource (POST resources/{oid}/test) needs.
+const authorizationTest = "http://midpoint.evolveum.com/xml/ns/public/security/authorization-model-3#test"
 
 // isConnectorDelta reports whether a computed delta path changes the
 // connector (connectorRef) or its configuration (connectorConfiguration and
