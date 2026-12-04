@@ -1,5 +1,41 @@
 # Upgrading
 
+## To v0.4.1
+
+v0.4.1 breaks nothing. It fixes how a changed connector property is sent and
+adds one opt-in attribute, `refresh_schema`, to `midpoint_resource`. A
+configuration that applied cleanly plans no change.
+
+### Connector properties named like midPoint items
+
+A change to a property under `connector_configuration.configurationProperties`
+is now addressed in the connector namespace configured as `"@ns"`. Before, a
+property named like a midPoint item, such as `mapping`, was taken for that item
+and the update failed with "PrismPropertyValueImpl cannot be cast to
+PrismContainerValue". Nothing to change in the configuration; a resource without
+`"@ns"` is sent as before.
+
+### Refreshing the resource schema on a connector change
+
+Some connectors build their schema from their configuration: a new
+configuration brings new object classes or attributes. midPoint keeps the schema
+it cached until something refreshes it, so schema handling that uses the new
+classes or attributes failed in the same apply ("No definition found ..." or
+"Definition of attribute ... not found"), and the schema had to be refreshed by
+hand between two applies. Set `refresh_schema = "on_connector_change"` to have
+one apply send the connector changes, refresh the schema (clear the cached
+`schema/definition` and run the connection test) and then send the rest:
+
+```hcl
+resource "midpoint_resource" "app" {
+  # ...
+  refresh_schema = "on_connector_change"
+}
+```
+
+A connection test that does not pass fails the apply, and the other changes are
+not sent. The attribute cannot be combined with a static `schema.definition`.
+
 ## To v0.4.0
 
 v0.4.0 breaks nothing. It adds one opt-in attribute, `unmanaged_assignments`,
